@@ -27,6 +27,20 @@ export default function AppTabs() {
           renderingMode="template"
         />
       </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="accounts">
+        <NativeTabs.Trigger.Label>Accounts</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon
+          sf="wallet.bifold"
+          android="account-balance-wallet"
+        />
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="transactions">
+        <NativeTabs.Trigger.Label>Transactions</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon
+          sf="arrow.left.arrow.right"
+          android="swap-horiz"
+        />
+      </NativeTabs.Trigger>
     </NativeTabs>
   );
 }
