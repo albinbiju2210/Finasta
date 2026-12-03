@@ -1,4 +1,4 @@
-
+import { useCallback, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
@@ -7,6 +7,8 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFocusEffect } from 'expo-router';
+import { useSQLiteContext } from 'expo-sqlite';
 
 const COLORS = {
   background: '#F5F2EA',
@@ -18,13 +20,6 @@ const COLORS = {
   paleGreen: '#EAF1EB',
   red: '#C65B55',
 };
-
-const transactions = [
-  { title: 'Groceries', category: 'Food & shopping', date: 'Today', amount: -850, icon: '🛒' },
-  { title: 'Monthly salary', category: 'Income', date: 'Yesterday', amount: 18000, icon: '💰' },
-  { title: 'Fuel', category: 'Transport', date: 'Yesterday', amount: -650, icon: '⛽' },
-  { title: 'Electricity bill', category: 'Utilities', date: 'Nov 28', amount: -1200, icon: '⚡' },
-];
 
 function formatCurrency(amount: number) {
   return (amount < 0 ? '-₹' : '₹') +
@@ -49,6 +44,145 @@ function SectionHeading({
 export default function HomeScreen() {
   const { width } = useWindowDimensions();
   const isWide = width >= 760;
+  const database = useSQLiteContext();
+
+  const [balance, setBalance] = useState(0);
+  const [income, setIncome] = useState(0);
+  const [expenses, setExpenses] = useState(0);
+  const [recentTransactions, setRecentTransactions] = useState<
+    {
+      title: string;
+      category: string;
+      date: string;
+      amount: number;
+      icon: string;
+    }[]
+  >([]);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+
+      async function loadDashboard() {
+        const balanceResult = await database.getFirstAsync<{
+          balance_paise: number;
+        }>(`
+          SELECT COALESCE(
+            SUM(a.opening_balance_paise + COALESCE(t.net_paise, 0)),
+            0
+          ) AS balance_paise
+          FROM accounts a
+          LEFT JOIN (
+            SELECT
+              account_id,
+              SUM(
+                CASE
+                  WHEN type = 'income' THEN amount_paise
+                  ELSE -amount_paise
+                END
+              ) AS net_paise
+            FROM transactions
+            GROUP BY account_id
+          ) t ON t.account_id = a.id
+          WHERE a.type IN ('cash', 'bank', 'wallet');
+        `);
+
+        const now = new Date();
+        const formatDate = (date: Date) =>
+          `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+        const monthStart = formatDate(
+          new Date(now.getFullYear(), now.getMonth(), 1)
+        );
+
+        const nextMonth = formatDate(
+          new Date(now.getFullYear(), now.getMonth() + 1, 1)
+        );
+
+        const monthlyResult = await database.getFirstAsync<{
+          income_paise: number;
+          expenses_paise: number;
+        }>(
+          `
+          SELECT
+            COALESCE(SUM(
+              CASE WHEN type = 'income' THEN amount_paise ELSE 0 END
+            ), 0) AS income_paise,
+            COALESCE(SUM(
+              CASE WHEN type = 'expense' THEN amount_paise ELSE 0 END
+            ), 0) AS expenses_paise
+          FROM transactions
+          WHERE occurred_at >= ? AND occurred_at < ?;
+          `,
+          `${monthStart}T00:00:00`,
+          `${nextMonth}T00:00:00`
+        );
+
+        const recentResults = await database.getAllAsync<{
+          description: string;
+          category_name: string | null;
+          type: 'income' | 'expense';
+          amount_paise: number;
+          occurred_at: string;
+        }>(`
+          SELECT
+            t.description,
+            c.name AS category_name,
+            t.type,
+            t.amount_paise,
+            t.occurred_at
+          FROM transactions t
+          LEFT JOIN categories c ON c.id = t.category_id
+          ORDER BY t.occurred_at DESC, t.created_at DESC
+          LIMIT 4;
+        `);
+
+        if (active) {
+          setBalance((balanceResult?.balance_paise ?? 0) / 100);
+          setIncome((monthlyResult?.income_paise ?? 0) / 100);
+          setExpenses((monthlyResult?.expenses_paise ?? 0) / 100);
+          setRecentTransactions(
+            recentResults.map((item) => {
+              const transactionDate = new Date(item.occurred_at);
+              const today = new Date();
+              const yesterday = new Date();
+              yesterday.setDate(today.getDate() - 1);
+
+              const isSameDay = (a: Date, b: Date) =>
+                a.getFullYear() === b.getFullYear() &&
+                a.getMonth() === b.getMonth() &&
+                a.getDate() === b.getDate();
+
+              const date = isSameDay(transactionDate, today)
+                ? 'Today'
+                : isSameDay(transactionDate, yesterday)
+                  ? 'Yesterday'
+                  : transactionDate.toLocaleDateString('en-IN', {
+                      day: 'numeric',
+                      month: 'short',
+                    });
+
+              return {
+                title: item.description,
+                category: item.category_name ?? item.type,
+                date,
+                amount:
+                  (item.type === 'income' ? 1 : -1) *
+                  (item.amount_paise / 100),
+                icon: item.type === 'income' ? '💰' : '🧾',
+              };
+            })
+          );
+        }
+      }
+
+      loadDashboard().catch(console.error);
+
+      return () => {
+        active = false;
+      };
+    }, [database])
+  );
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -77,7 +211,9 @@ export default function HomeScreen() {
         {/* Balance card */}
         <View style={styles.balanceCard}>
           <Text style={styles.balanceLabel}>TOTAL BALANCE</Text>
-          <Text style={styles.balanceAmount}>₹24,850.00</Text>
+          <Text style={styles.balanceAmount}>
+            {formatCurrency(balance)}
+          </Text>
           <Text style={styles.balanceCaption}>
             Across all your accounts
           </Text>
@@ -87,7 +223,9 @@ export default function HomeScreen() {
           <View style={styles.balanceFooter}>
             <View>
               <Text style={styles.balanceLabel}>THIS MONTH</Text>
-              <Text style={styles.balanceFooterValue}>+₹18,400</Text>
+              <Text style={styles.balanceFooterValue}>
+                {formatCurrency(income - expenses)}
+              </Text>
             </View>
             <View style={styles.balanceBadge}>
               <Text style={styles.balanceBadgeText}>↗ Overview</Text>
@@ -102,7 +240,9 @@ export default function HomeScreen() {
               <Text>↙</Text>
             </View>
             <Text style={styles.summaryLabel}>Income</Text>
-            <Text style={styles.summaryAmount}>₹18,400</Text>
+            <Text style={styles.summaryAmount}>
+              {formatCurrency(income)}
+            </Text>
             <Text style={styles.summaryCaption}>This month</Text>
           </View>
 
@@ -111,7 +251,9 @@ export default function HomeScreen() {
               <Text>↗</Text>
             </View>
             <Text style={styles.summaryLabel}>Expenses</Text>
-            <Text style={styles.summaryAmount}>₹8,250</Text>
+            <Text style={styles.summaryAmount}>
+              {formatCurrency(expenses)}
+            </Text>
             <Text style={styles.summaryCaption}>This month</Text>
           </View>
         </View>
@@ -127,7 +269,9 @@ export default function HomeScreen() {
             <View style={styles.spendingHeader}>
               <View>
                 <Text style={styles.spendingLabel}>Total spent</Text>
-                <Text style={styles.spendingAmount}>₹8,250</Text>
+                <Text style={styles.spendingAmount}>
+                  {formatCurrency(expenses)}
+                </Text>
               </View>
               <Text style={styles.spendingPercentage}>Monthly view</Text>
             </View>
@@ -151,12 +295,17 @@ export default function HomeScreen() {
           />
 
           <View style={styles.transactionCard}>
-            {transactions.map((item, index) => (
+            {recentTransactions.length === 0 && (
+              <Text style={styles.spendingHint}>
+                No transactions yet. Add your first transaction to see it here.
+              </Text>
+            )}
+            {recentTransactions.map((item, index) => (
               <View
                 key={item.title}
                 style={[
                   styles.transaction,
-                  index !== transactions.length - 1 &&
+                  index !== recentTransactions.length - 1 &&
                     styles.transactionBorder,
                 ]}
               >

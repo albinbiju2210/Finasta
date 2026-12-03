@@ -4,6 +4,8 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useState } from 'react';
 import {
     ActivityIndicator,
+    Alert,
+    Platform,
     Pressable,
     ScrollView,
     StyleSheet,
@@ -28,6 +30,8 @@ type Category = {
 
 type Transaction = {
   id: string;
+  account_id: string;
+  category_id: string | null;
   type: TransactionType;
   amount_paise: number;
   description: string;
@@ -71,6 +75,7 @@ export default function TransactionsScreen() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [message, setMessage] = useState('');
 
   const filteredCategories = categories.filter(
@@ -90,6 +95,8 @@ export default function TransactionsScreen() {
           db.getAllAsync<Transaction>(
             `SELECT
               t.id,
+              t.account_id,
+              t.category_id,
               t.type,
               t.amount_paise,
               t.description,
@@ -141,6 +148,64 @@ export default function TransactionsScreen() {
       categories.find((category) => category.type === nextType)?.id ?? ''
     );
     setMessage('');
+  };
+
+  const editTransaction = (transaction: Transaction) => {
+    setEditingId(transaction.id);
+    setType(transaction.type);
+    setAmount((transaction.amount_paise / 100).toFixed(2));
+    setDescription(transaction.description);
+    setDate(transaction.occurred_at.slice(0, 10));
+    setSelectedAccount(transaction.account_id);
+    setSelectedCategory(transaction.category_id ?? '');
+    setMessage('Editing transaction. Update the details and save.');
+  };
+
+  const deleteTransaction = (transaction: Transaction) => {
+    const performDelete = async () => {
+      try {
+        await db.runAsync(
+          'DELETE FROM transactions WHERE id = ?',
+          transaction.id
+        );
+
+        if (editingId === transaction.id) {
+          setEditingId(null);
+          setAmount('');
+          setDescription('');
+          setDate(localDate());
+        }
+
+        setMessage('Transaction deleted successfully.');
+        await loadData();
+      } catch (error) {
+        console.error('Failed to delete transaction:', error);
+        setMessage('Could not delete transaction. Please try again.');
+      }
+    };
+
+    const confirmationMessage =
+      `Are you sure you want to delete "${transaction.description}"? This action cannot be undone.`;
+
+    if (Platform.OS === 'web') {
+      if (window.confirm(confirmationMessage)) {
+        void performDelete();
+      }
+      return;
+    }
+
+    Alert.alert(
+      'Delete transaction?',
+      confirmationMessage,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => void performDelete(),
+        },
+      ]
+    );
   };
 
   const saveTransaction = async () => {
@@ -195,29 +260,56 @@ export default function TransactionsScreen() {
         return;
       }
 
-      const id = `txn_${Date.now()}_${Math.random()
-        .toString(36)
-        .slice(2, 8)}`;
+      const transactionDescription = description.trim() || category.name;
+      const occurredAt = `${date}T12:00:00`;
 
-      await db.runAsync(
-        `INSERT INTO transactions
-          (id, account_id, category_id, type, amount_paise,
-           description, occurred_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        id,
-        selectedAccount,
-        selectedCategory,
-        type,
-        amountPaise,
-        description.trim() || category.name,
-        `${date}T12:00:00`
-      );
+      if (editingId) {
+        await db.runAsync(
+          `UPDATE transactions
+           SET account_id = ?,
+               category_id = ?,
+               type = ?,
+               amount_paise = ?,
+               description = ?,
+               occurred_at = ?,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+          selectedAccount,
+          selectedCategory,
+          type,
+          amountPaise,
+          transactionDescription,
+          occurredAt,
+          editingId
+        );
 
+        setMessage('Transaction updated successfully.');
+      } else {
+        const id = `txn_${Date.now()}_${Math.random()
+          .toString(36)
+          .slice(2, 8)}`;
+
+        await db.runAsync(
+          `INSERT INTO transactions
+            (id, account_id, category_id, type, amount_paise,
+             description, occurred_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          id,
+          selectedAccount,
+          selectedCategory,
+          type,
+          amountPaise,
+          transactionDescription,
+          occurredAt
+        );
+
+        setMessage('Transaction saved successfully.');
+      }
+
+      setEditingId(null);
       setAmount('');
       setDescription('');
       setDate(localDate());
-      setMessage('Transaction saved successfully.');
-
       await loadData();
     } catch (error) {
       console.error('Failed to save transaction:', error);
@@ -243,7 +335,9 @@ export default function TransactionsScreen() {
         </View>
 
         <View style={styles.formCard}>
-          <Text style={styles.sectionTitle}>New transaction</Text>
+          <Text style={styles.sectionTitle}>
+            {editingId ? 'Edit transaction' : 'New transaction'}
+          </Text>
 
           <View style={styles.toggle}>
             <Pressable
@@ -393,9 +487,27 @@ export default function TransactionsScreen() {
             ]}
           >
             <Text style={styles.saveButtonText}>
-              {saving ? 'Saving...' : 'Save transaction'}
+              {saving
+                ? 'Saving...'
+                : editingId
+                  ? 'Update transaction'
+                  : 'Save transaction'}
             </Text>
           </Pressable>
+          {editingId && (
+            <Pressable
+              onPress={() => {
+                setEditingId(null);
+                setAmount('');
+                setDescription('');
+                setDate(localDate());
+                setMessage('');
+              }}
+              style={styles.cancelButton}
+            >
+              <Text style={styles.cancelButtonText}>Cancel editing</Text>
+            </Pressable>
+          )}
         </View>
 
         <View style={styles.historyHeader}>
@@ -439,6 +551,18 @@ export default function TransactionsScreen() {
                 {transaction.type === 'income' ? '+' : '-'}
                 {formatRupees(transaction.amount_paise)}
               </Text>
+              <Pressable
+                onPress={() => editTransaction(transaction)}
+                style={styles.editButton}
+              >
+                <Text style={styles.editButtonText}>Edit</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => deleteTransaction(transaction)}
+                style={styles.deleteButton}
+              >
+                <Text style={styles.deleteButtonText}>Delete</Text>
+              </Pressable>
             </View>
           ))
         )}
@@ -603,6 +727,18 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontSize: 15,
   },
+  cancelButton: {
+    marginTop: 10,
+    padding: 14,
+    alignItems: 'center',
+    borderRadius: 12,
+    backgroundColor: '#F1F1EC',
+  },
+  cancelButtonText: {
+    color: MUTED,
+    fontWeight: '600',
+    fontSize: 14,
+  },
   historyHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -639,6 +775,30 @@ const styles = StyleSheet.create({
   },
   transactionAmount: {
     fontSize: 14,
+    fontWeight: '700',
+  },
+  editButton: {
+    backgroundColor: '#EAEFE9',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 9,
+    marginLeft: 10,
+  },
+  editButtonText: {
+    color: GREEN,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  deleteButton: {
+    backgroundColor: '#F4E7E3',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 9,
+    marginLeft: 6,
+  },
+  deleteButtonText: {
+    color: '#C65B55',
+    fontSize: 12,
     fontWeight: '700',
   },
   incomeText: {
