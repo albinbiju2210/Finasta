@@ -31,14 +31,14 @@ export default function AppTabs() {
         <NativeTabs.Trigger.Label>Accounts</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
           sf="wallet.bifold"
-          android="account-balance-wallet"
+          md="account_balance_wallet"
         />
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="transactions">
         <NativeTabs.Trigger.Label>Transactions</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
           sf="arrow.left.arrow.right"
-          android="swap-horiz"
+          md="swap_horiz"
         />
       </NativeTabs.Trigger>
     </NativeTabs>
