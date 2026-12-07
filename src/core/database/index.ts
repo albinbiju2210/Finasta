@@ -68,6 +68,551 @@ export async function initializeDatabase(
     ON transactions(category_id);
   `);
 
+  // Budget definitions
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS budgets (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT,
+
+      period_type TEXT NOT NULL
+        CHECK (period_type IN (
+          'daily', 'weekly', 'monthly',
+          'quarterly', 'yearly', 'custom'
+        )),
+
+      start_date TEXT NOT NULL,
+      end_date TEXT,
+
+      is_recurring INTEGER NOT NULL DEFAULT 1
+        CHECK (is_recurring IN (0, 1)),
+
+      rollover_mode TEXT NOT NULL DEFAULT 'none'
+        CHECK (rollover_mode IN (
+          'none', 'surplus', 'deficit', 'both'
+        )),
+
+      is_active INTEGER NOT NULL DEFAULT 1
+        CHECK (is_active IN (0, 1)),
+
+      configuration_json TEXT NOT NULL DEFAULT '{}',
+
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  // Budget allocations: overall, category and nested allocations
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS budget_allocations (
+      id TEXT PRIMARY KEY NOT NULL,
+
+      budget_id TEXT NOT NULL,
+      parent_allocation_id TEXT,
+      category_id TEXT,
+
+      name TEXT NOT NULL,
+
+      allocation_type TEXT NOT NULL
+        CHECK (allocation_type IN (
+          'overall', 'category', 'subcategory', 'custom'
+        )),
+
+      limit_paise INTEGER NOT NULL
+        CHECK (limit_paise >= 0),
+
+      priority INTEGER NOT NULL DEFAULT 0,
+      configuration_json TEXT NOT NULL DEFAULT '{}',
+
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+      FOREIGN KEY (budget_id)
+        REFERENCES budgets(id) ON DELETE CASCADE,
+
+      FOREIGN KEY (parent_allocation_id)
+        REFERENCES budget_allocations(id) ON DELETE CASCADE,
+
+      FOREIGN KEY (category_id)
+        REFERENCES categories(id) ON DELETE SET NULL
+    );
+  `);
+
+  // Individual budget periods
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS budget_periods (
+      id TEXT PRIMARY KEY NOT NULL,
+
+      budget_id TEXT NOT NULL,
+      period_start TEXT NOT NULL,
+      period_end TEXT NOT NULL,
+
+      status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'closed')),
+
+      rollover_in_paise INTEGER NOT NULL DEFAULT 0,
+
+      configuration_snapshot_json TEXT NOT NULL DEFAULT '{}',
+
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+      FOREIGN KEY (budget_id)
+        REFERENCES budgets(id) ON DELETE CASCADE,
+
+      UNIQUE (budget_id, period_start)
+    );
+  `);
+
+  // Allocation snapshots preserve historical budget limits
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS budget_period_allocations (
+      id TEXT PRIMARY KEY NOT NULL,
+
+      budget_period_id TEXT NOT NULL,
+      allocation_id TEXT,
+
+      allocation_name_snapshot TEXT NOT NULL,
+      category_id_snapshot TEXT,
+
+      limit_paise INTEGER NOT NULL,
+      rollover_in_paise INTEGER NOT NULL DEFAULT 0,
+
+      FOREIGN KEY (budget_period_id)
+        REFERENCES budget_periods(id) ON DELETE CASCADE,
+
+      FOREIGN KEY (allocation_id)
+        REFERENCES budget_allocations(id) ON DELETE SET NULL
+    );
+  `);
+
+  // Indexes for budget lookups
+  await database.execAsync(`
+    CREATE INDEX IF NOT EXISTS idx_budgets_active
+    ON budgets(is_active);
+
+    CREATE INDEX IF NOT EXISTS idx_budget_allocations_budget
+    ON budget_allocations(budget_id);
+
+    CREATE INDEX IF NOT EXISTS idx_budget_allocations_category
+    ON budget_allocations(category_id);
+
+    CREATE INDEX IF NOT EXISTS idx_budget_periods_dates
+    ON budget_periods(budget_id, period_start, period_end);
+
+    CREATE INDEX IF NOT EXISTS idx_budget_period_allocations_period
+    ON budget_period_allocations(budget_period_id);
+  `);
+
+  // Budget rules: configurable offline automation
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS budget_rules (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT,
+
+      trigger_type TEXT NOT NULL
+        CHECK (trigger_type IN (
+          'budget_percentage',
+          'budget_exceeded',
+          'transaction_created',
+          'period_closed',
+          'scheduled'
+        )),
+
+      conditions_json TEXT NOT NULL DEFAULT '{}',
+      actions_json TEXT NOT NULL DEFAULT '[]',
+
+      priority INTEGER NOT NULL DEFAULT 0,
+      is_enabled INTEGER NOT NULL DEFAULT 1
+        CHECK (is_enabled IN (0, 1)),
+
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  // Execution history: records evaluated budget rules
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS rule_execution_logs (
+      id TEXT PRIMARY KEY NOT NULL,
+      rule_id TEXT,
+      trigger_type TEXT NOT NULL,
+      execution_status TEXT NOT NULL
+        CHECK (execution_status IN (
+          'matched',
+          'executed',
+          'skipped',
+          'failed'
+        )),
+
+      context_json TEXT NOT NULL DEFAULT '{}',
+      result_json TEXT NOT NULL DEFAULT '{}',
+      error_message TEXT,
+
+      executed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+      FOREIGN KEY (rule_id)
+        REFERENCES budget_rules(id) ON DELETE SET NULL
+    );
+  `);
+
+  // Indexes for rule evaluation and execution history
+  await database.execAsync(`
+    CREATE INDEX IF NOT EXISTS idx_budget_rules_enabled
+    ON budget_rules(is_enabled, priority);
+
+    CREATE INDEX IF NOT EXISTS idx_budget_rules_trigger
+    ON budget_rules(trigger_type);
+
+    CREATE INDEX IF NOT EXISTS idx_rule_execution_logs_rule
+    ON rule_execution_logs(rule_id);
+
+    CREATE INDEX IF NOT EXISTS idx_rule_execution_logs_date
+    ON rule_execution_logs(executed_at);
+  `);
+
+  // Financial commitments: recurring and scheduled obligations
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS financial_commitments (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT,
+
+      commitment_type TEXT NOT NULL
+        CHECK (commitment_type IN (
+          'emi',
+          'rent',
+          'credit_card',
+          'insurance',
+          'subscription',
+          'utility',
+          'other'
+        )),
+
+      amount_paise INTEGER NOT NULL
+        CHECK (amount_paise > 0),
+
+      frequency TEXT NOT NULL
+        CHECK (frequency IN (
+          'weekly',
+          'monthly',
+          'quarterly',
+          'yearly',
+          'one_time',
+          'custom'
+        )),
+
+      start_date TEXT NOT NULL,
+      next_due_date TEXT,
+      end_date TEXT,
+
+      total_installments INTEGER,
+      remaining_installments INTEGER,
+
+      is_active INTEGER NOT NULL DEFAULT 1
+        CHECK (is_active IN (0, 1)),
+
+      configuration_json TEXT NOT NULL DEFAULT '{}',
+
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  // Commitment payments: actual payments against obligations
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS commitment_payments (
+      id TEXT PRIMARY KEY NOT NULL,
+      commitment_id TEXT NOT NULL,
+
+      transaction_id TEXT,
+      amount_paise INTEGER NOT NULL
+        CHECK (amount_paise > 0),
+
+      paid_at TEXT NOT NULL,
+      due_date TEXT,
+      notes TEXT,
+
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+      FOREIGN KEY (commitment_id)
+        REFERENCES financial_commitments(id) ON DELETE CASCADE,
+
+      FOREIGN KEY (transaction_id)
+        REFERENCES transactions(id) ON DELETE SET NULL
+    );
+  `);
+
+  // Commitment lookup indexes
+  await database.execAsync(`
+    CREATE INDEX IF NOT EXISTS idx_commitments_active_due
+    ON financial_commitments(is_active, next_due_date);
+
+    CREATE INDEX IF NOT EXISTS idx_commitments_type
+    ON financial_commitments(commitment_type);
+
+    CREATE INDEX IF NOT EXISTS idx_commitment_payments_commitment
+    ON commitment_payments(commitment_id);
+
+    CREATE INDEX IF NOT EXISTS idx_commitment_payments_date
+    ON commitment_payments(paid_at);
+  `);
+
+  // Income plans: expected sources of income
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS income_plans (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT,
+
+      income_type TEXT NOT NULL
+        CHECK (income_type IN (
+          'salary',
+          'allowance',
+          'delivery',
+          'freelance',
+          'business',
+          'investment',
+          'other'
+        )),
+
+      expected_amount_paise INTEGER NOT NULL
+        CHECK (expected_amount_paise >= 0),
+
+      frequency TEXT NOT NULL
+        CHECK (frequency IN (
+          'daily',
+          'weekly',
+          'monthly',
+          'yearly',
+          'irregular'
+        )),
+
+      start_date TEXT NOT NULL,
+      end_date TEXT,
+
+      is_active INTEGER NOT NULL DEFAULT 1
+        CHECK (is_active IN (0, 1)),
+
+      configuration_json TEXT NOT NULL DEFAULT '{}',
+
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  // Income targets: measurable earning goals
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS income_targets (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT,
+
+      target_amount_paise INTEGER NOT NULL
+        CHECK (target_amount_paise > 0),
+
+      period_type TEXT NOT NULL
+        CHECK (period_type IN (
+          'daily',
+          'weekly',
+          'monthly',
+          'yearly',
+          'custom'
+        )),
+
+      start_date TEXT NOT NULL,
+      end_date TEXT,
+
+      calculation_basis TEXT NOT NULL DEFAULT 'gross'
+        CHECK (calculation_basis IN (
+          'gross',
+          'net'
+        )),
+
+      is_active INTEGER NOT NULL DEFAULT 1
+        CHECK (is_active IN (0, 1)),
+
+      configuration_json TEXT NOT NULL DEFAULT '{}',
+
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  await database.execAsync(`
+    CREATE INDEX IF NOT EXISTS idx_income_plans_active
+    ON income_plans(is_active);
+
+    CREATE INDEX IF NOT EXISTS idx_income_targets_active
+    ON income_targets(is_active);
+
+    CREATE INDEX IF NOT EXISTS idx_income_targets_dates
+    ON income_targets(start_date, end_date);
+  `);
+
+  // Savings goals
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS savings_goals (
+      id TEXT PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT,
+
+      target_amount_paise INTEGER NOT NULL
+        CHECK (target_amount_paise > 0),
+
+      target_date TEXT,
+      start_date TEXT NOT NULL,
+
+      status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN (
+          'active',
+          'paused',
+          'completed',
+          'cancelled'
+        )),
+
+      priority INTEGER NOT NULL DEFAULT 0,
+      configuration_json TEXT NOT NULL DEFAULT '{}',
+
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  // Savings contributions
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS savings_contributions (
+      id TEXT PRIMARY KEY NOT NULL,
+      goal_id TEXT NOT NULL,
+
+      account_id TEXT,
+      transaction_id TEXT,
+
+      amount_paise INTEGER NOT NULL
+        CHECK (amount_paise > 0),
+
+      contributed_at TEXT NOT NULL,
+      notes TEXT,
+
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+      FOREIGN KEY (goal_id)
+        REFERENCES savings_goals(id) ON DELETE CASCADE,
+
+      FOREIGN KEY (account_id)
+        REFERENCES accounts(id) ON DELETE SET NULL,
+
+      FOREIGN KEY (transaction_id)
+        REFERENCES transactions(id) ON DELETE SET NULL
+    );
+  `);
+
+  await database.execAsync(`
+    CREATE INDEX IF NOT EXISTS idx_savings_goals_status
+    ON savings_goals(status);
+
+    CREATE INDEX IF NOT EXISTS idx_savings_contributions_goal
+    ON savings_contributions(goal_id);
+
+    CREATE INDEX IF NOT EXISTS idx_savings_contributions_date
+    ON savings_contributions(contributed_at);
+  `);
+
+  // General application settings
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY NOT NULL,
+      value_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  // Financial preferences
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS financial_preferences (
+      id TEXT PRIMARY KEY NOT NULL DEFAULT 'default',
+
+      currency TEXT NOT NULL DEFAULT 'INR',
+
+      budget_control_mode TEXT NOT NULL DEFAULT 'all'
+        CHECK (budget_control_mode IN (
+          'simple',
+          'advanced',
+          'full',
+          'all'
+        )),
+
+      automation_mode TEXT NOT NULL DEFAULT 'offline'
+        CHECK (automation_mode IN (
+          'offline',
+          'cloud',
+          'hybrid'
+        )),
+
+      week_start_day INTEGER NOT NULL DEFAULT 1
+        CHECK (week_start_day BETWEEN 0 AND 6),
+
+      configuration_json TEXT NOT NULL DEFAULT '{}',
+
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  await database.execAsync(`
+    CREATE INDEX IF NOT EXISTS idx_app_settings_updated
+    ON app_settings(updated_at);
+
+    CREATE INDEX IF NOT EXISTS idx_financial_preferences_updated
+    ON financial_preferences(updated_at);
+  `);
+
+  // Change history and audit logs
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS change_logs (
+      id TEXT PRIMARY KEY NOT NULL,
+
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+
+      action TEXT NOT NULL
+        CHECK (action IN (
+          'created',
+          'updated',
+          'deleted',
+          'activated',
+          'deactivated',
+          'completed',
+          'restored'
+        )),
+
+      old_values_json TEXT,
+      new_values_json TEXT,
+
+      change_reason TEXT,
+      source TEXT NOT NULL DEFAULT 'app'
+        CHECK (source IN (
+          'app',
+          'automation',
+          'system',
+          'sync'
+        )),
+
+      changed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
+  await database.execAsync(`
+    CREATE INDEX IF NOT EXISTS idx_change_logs_entity
+    ON change_logs(entity_type, entity_id);
+
+    CREATE INDEX IF NOT EXISTS idx_change_logs_date
+    ON change_logs(changed_at);
+
+    CREATE INDEX IF NOT EXISTS idx_change_logs_action
+    ON change_logs(action);
+  `);
+
   // Seed default categories only once.
   const categoryCount = await database.getFirstAsync<{ count: number }>(
     'SELECT COUNT(*) AS count FROM categories'

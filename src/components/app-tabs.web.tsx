@@ -33,6 +33,9 @@ export default function AppTabs() {
           <TabTrigger name="transactions" href="/transactions" asChild>
             <TabButton>Transactions</TabButton>
           </TabTrigger>
+          <TabTrigger name="database-test" href="/database-test" asChild>
+            <TabButton>DB Test</TabButton>
+          </TabTrigger>
         </CustomTabList>
       </TabList>
     </Tabs>

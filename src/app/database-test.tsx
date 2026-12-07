@@ -18,6 +18,31 @@ export default function DatabaseTestScreen() {
           'SELECT COUNT(*) AS count FROM categories'
         );
 
+        // Check that all budget tables were created.
+        const budgetTables = await db.getAllAsync<{ name: string }>(
+          `SELECT name
+           FROM sqlite_master
+           WHERE type = 'table'
+           AND name IN (
+             'budgets',
+             'budget_allocations',
+             'budget_periods',
+             'budget_period_allocations',
+             'budget_rules',
+             'rule_execution_logs',
+             'financial_commitments',
+             'commitment_payments',
+             'income_plans',
+             'income_targets',
+             'savings_goals',
+             'savings_contributions',
+             'app_settings',
+             'financial_preferences',
+             'change_logs'
+           )
+           ORDER BY name`
+        );
+
         // Insert a temporary account.
         await db.runAsync(
           `INSERT INTO accounts
@@ -47,6 +72,8 @@ export default function DatabaseTestScreen() {
             `SUCCESS!\n\nCategories: ${categories?.count ?? 0}` +
             `\nInserted account: ${account.name}` +
             `\nBalance: ₹${(account.opening_balance_paise / 100).toFixed(2)}` +
+            `\n\nBudget tables created: ${budgetTables.length}/15` +
+            `\n${budgetTables.map((table) => '✓ ' + table.name).join('\n')}` +
             '\n\nTemporary test record verified.'
           );
         }
