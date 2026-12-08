@@ -7,6 +7,15 @@ export async function initializeDatabase(
   // Enforce foreign-key relationships.
   await database.execAsync('PRAGMA foreign_keys = ON;');
 
+  // Database schema migration history
+  await database.execAsync(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+
   // Accounts
   await database.execAsync(`
     CREATE TABLE IF NOT EXISTS accounts (
@@ -138,6 +147,50 @@ export async function initializeDatabase(
     );
   `);
 
+  // Prevent allocations from referencing parents in another budget.
+  await database.execAsync(`
+    CREATE TRIGGER IF NOT EXISTS
+      validate_budget_allocation_parent_insert
+    BEFORE INSERT ON budget_allocations
+    WHEN NEW.parent_allocation_id IS NOT NULL
+    BEGIN
+      SELECT CASE
+        WHEN NOT EXISTS (
+          SELECT 1
+          FROM budget_allocations AS parent
+          WHERE parent.id = NEW.parent_allocation_id
+            AND parent.budget_id = NEW.budget_id
+            AND parent.id != NEW.id
+        )
+        THEN RAISE(
+          ABORT,
+          'Parent allocation must belong to the same budget'
+        )
+      END;
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS
+      validate_budget_allocation_parent_update
+    BEFORE UPDATE OF parent_allocation_id, budget_id
+    ON budget_allocations
+    WHEN NEW.parent_allocation_id IS NOT NULL
+    BEGIN
+      SELECT CASE
+        WHEN NOT EXISTS (
+          SELECT 1
+          FROM budget_allocations AS parent
+          WHERE parent.id = NEW.parent_allocation_id
+            AND parent.budget_id = NEW.budget_id
+            AND parent.id != NEW.id
+        )
+        THEN RAISE(
+          ABORT,
+          'Parent allocation must belong to the same budget'
+        )
+      END;
+    END;
+  `);
+
   // Individual budget periods
   await database.execAsync(`
     CREATE TABLE IF NOT EXISTS budget_periods (
@@ -183,6 +236,25 @@ export async function initializeDatabase(
       FOREIGN KEY (allocation_id)
         REFERENCES budget_allocations(id) ON DELETE SET NULL
     );
+  `);
+
+  // Prevent negative historical budget allocation limits.
+  await database.execAsync(`
+    CREATE TRIGGER IF NOT EXISTS
+      validate_period_allocation_limit_insert
+    BEFORE INSERT ON budget_period_allocations
+    WHEN NEW.limit_paise < 0
+    BEGIN
+      SELECT RAISE(ABORT, 'Budget allocation limit cannot be negative');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS
+      validate_period_allocation_limit_update
+    BEFORE UPDATE OF limit_paise ON budget_period_allocations
+    WHEN NEW.limit_paise < 0
+    BEGIN
+      SELECT RAISE(ABORT, 'Budget allocation limit cannot be negative');
+    END;
   `);
 
   // Indexes for budget lookups
@@ -343,6 +415,77 @@ export async function initializeDatabase(
     );
   `);
 
+  // Ensure linked commitment payments match their expense transactions.
+  await database.execAsync(`
+    CREATE TRIGGER IF NOT EXISTS
+      validate_commitment_payment_insert
+    BEFORE INSERT ON commitment_payments
+    WHEN NEW.transaction_id IS NOT NULL
+    BEGIN
+      SELECT CASE
+        WHEN NOT EXISTS (
+          SELECT 1
+          FROM transactions
+          WHERE id = NEW.transaction_id
+            AND type = 'expense'
+            AND amount_paise = NEW.amount_paise
+        )
+        THEN RAISE(
+          ABORT,
+          'Commitment payment must match an expense transaction'
+        )
+      END;
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS
+      validate_commitment_payment_update
+    BEFORE UPDATE OF transaction_id, amount_paise
+    ON commitment_payments
+    WHEN NEW.transaction_id IS NOT NULL
+    BEGIN
+      SELECT CASE
+        WHEN NOT EXISTS (
+          SELECT 1
+          FROM transactions
+          WHERE id = NEW.transaction_id
+            AND type = 'expense'
+            AND amount_paise = NEW.amount_paise
+        )
+        THEN RAISE(
+          ABORT,
+          'Commitment payment must match an expense transaction'
+        )
+      END;
+    END;
+  `);
+
+  // Prevent linked commitment transactions from becoming invalid.
+  await database.execAsync(`
+    CREATE TRIGGER IF NOT EXISTS
+      validate_linked_commitment_transaction_update
+    BEFORE UPDATE OF type, amount_paise ON transactions
+    WHEN EXISTS (
+      SELECT 1
+      FROM commitment_payments
+      WHERE transaction_id = OLD.id
+    )
+    BEGIN
+      SELECT CASE
+        WHEN NEW.type != 'expense'
+          OR EXISTS (
+            SELECT 1
+            FROM commitment_payments
+            WHERE transaction_id = OLD.id
+              AND amount_paise != NEW.amount_paise
+          )
+        THEN RAISE(
+          ABORT,
+          'Cannot invalidate a linked commitment payment'
+        )
+      END;
+    END;
+  `);
+
   // Commitment lookup indexes
   await database.execAsync(`
     CREATE INDEX IF NOT EXISTS idx_commitments_active_due
@@ -356,6 +499,11 @@ export async function initializeDatabase(
 
     CREATE INDEX IF NOT EXISTS idx_commitment_payments_date
     ON commitment_payments(paid_at);
+
+    CREATE UNIQUE INDEX IF NOT EXISTS
+      idx_commitment_payments_unique_transaction
+    ON commitment_payments(transaction_id)
+    WHERE transaction_id IS NOT NULL;
   `);
 
   // Income plans: expected sources of income
@@ -645,4 +793,12 @@ export async function initializeDatabase(
       }
     });
   }
+
+  // Record the current database schema baseline.
+  await database.runAsync(
+    `INSERT OR IGNORE INTO schema_migrations (version, name)
+     VALUES (?, ?)`,
+    1,
+    'initial_finasta_schema'
+  );
 }
