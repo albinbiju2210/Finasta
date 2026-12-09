@@ -27,6 +27,13 @@ export default function AppTabs() {
           renderingMode="template"
         />
       </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="budgets">
+        <NativeTabs.Trigger.Label>Budgets</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon
+          sf="chart.pie"
+          md="pie_chart"
+        />
+      </NativeTabs.Trigger>
       <NativeTabs.Trigger name="accounts">
         <NativeTabs.Trigger.Label>Accounts</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon
