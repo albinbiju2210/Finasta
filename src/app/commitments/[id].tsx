@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -12,6 +13,7 @@ import {
   useRouter,
 } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
+import { generateLoanSchedule } from '@/core/loan-schedule';
 
 const COLORS = {
   background: '#F5F2EA',
@@ -33,7 +35,18 @@ type Commitment = {
   end_date: string | null;
   total_installments: number | null;
   remaining_installments: number | null;
+  configuration_json: string;
   is_active: number;
+};
+
+type LoanConfiguration = {
+  loan?: {
+    principalPaise: number;
+    outstandingPrincipalPaise: number;
+    annualInterestRate: number;
+    tenureMonths: number;
+    interestMethod: 'reducing' | 'flat';
+  };
 };
 
 export default function CommitmentDetailsScreen() {
@@ -90,8 +103,30 @@ export default function CommitmentDetailsScreen() {
     );
   }
 
+  const loanConfiguration: LoanConfiguration =
+    JSON.parse(commitment.configuration_json || '{}');
+
+  const loan = loanConfiguration.loan;
+
+  const loanSchedule = loan
+    ? generateLoanSchedule({
+        principalPaise: loan.principalPaise,
+        annualInterestRate: loan.annualInterestRate,
+        tenureMonths: loan.tenureMonths,
+        interestMethod: loan.interestMethod,
+      })
+    : [];
+
+  const totalInterestPaise = loanSchedule.reduce(
+    (total, row) => total + row.interestPaise,
+    0
+  );
+
   return (
-    <View style={styles.screen}>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={styles.scrollContent}
+    >
       <Pressable onPress={() => router.back()}>
         <Text style={styles.back}>← Back to commitments</Text>
       </Pressable>
@@ -111,6 +146,74 @@ export default function CommitmentDetailsScreen() {
           {commitment.frequency.replace('_', ' ')}
         </Text>
       </View>
+
+      {loan && (
+        <View style={styles.detailsCard}>
+          <Text style={styles.sectionTitle}>Loan summary</Text>
+
+          <DetailRow
+            label="Original principal"
+            value={formatAmount(loan.principalPaise)}
+          />
+          <DetailRow
+            label="Outstanding principal"
+            value={formatAmount(loan.outstandingPrincipalPaise)}
+          />
+          <DetailRow
+            label="Annual interest rate"
+            value={`${loan.annualInterestRate}%`}
+          />
+          <DetailRow
+            label="Interest method"
+            value={
+              loan.interestMethod === 'reducing'
+                ? 'Reducing balance'
+                : 'Flat interest'
+            }
+          />
+          <DetailRow
+            label="Loan tenure"
+            value={`${loan.tenureMonths} months`}
+          />
+          <DetailRow
+            label="Calculated total interest"
+            value={formatAmount(totalInterestPaise)}
+          />
+        </View>
+      )}
+
+      {loan && (
+        <View style={styles.detailsCard}>
+          <Text style={styles.sectionTitle}>
+            Repayment schedule
+          </Text>
+
+          {loanSchedule.map((row) => (
+            <View key={row.installment} style={styles.scheduleRow}>
+              <Text style={styles.scheduleTitle}>
+                Installment {row.installment}
+              </Text>
+
+              <DetailRow
+                label="EMI"
+                value={formatAmount(row.emiPaise)}
+              />
+              <DetailRow
+                label="Principal paid"
+                value={formatAmount(row.principalPaidPaise)}
+              />
+              <DetailRow
+                label="Interest"
+                value={formatAmount(row.interestPaise)}
+              />
+              <DetailRow
+                label="Outstanding"
+                value={formatAmount(row.closingPrincipalPaise)}
+              />
+            </View>
+          ))}
+        </View>
+      )}
 
       <View style={styles.detailsCard}>
         <Text style={styles.sectionTitle}>Commitment details</Text>
@@ -137,7 +240,7 @@ export default function CommitmentDetailsScreen() {
           value={commitment.is_active ? 'Active' : 'Inactive'}
         />
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
@@ -156,6 +259,10 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.background,
     padding: 24,
     gap: 12,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    paddingBottom: 30,
   },
   center: {
     flex: 1,
@@ -212,6 +319,17 @@ const styles = StyleSheet.create({
   sectionTitle: {
     color: COLORS.navy,
     fontSize: 18,
+    fontWeight: '800',
+  },
+  scheduleRow: {
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E5E5E0',
+    gap: 10,
+  },
+  scheduleTitle: {
+    color: COLORS.green,
+    fontSize: 15,
     fontWeight: '800',
   },
   detailRow: {

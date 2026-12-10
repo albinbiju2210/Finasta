@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  StyleSheet,
+  Text,
+  ScrollView,
+} from 'react-native';
 import { useSQLiteContext } from 'expo-sqlite';
+import { calculateLoan } from '@/core/loan-calculations';
+import { generateLoanSchedule } from '@/core/loan-schedule';
 
 export default function DatabaseTestScreen() {
   const db = useSQLiteContext();
@@ -1062,6 +1069,77 @@ export default function DatabaseTestScreen() {
           12345
         );
 
+        // Verify saved loan configuration.
+        const loanRecord = await db.getFirstAsync<{
+          name: string;
+          amount_paise: number;
+          total_installments: number | null;
+          remaining_installments: number | null;
+          configuration_json: string;
+        }>(
+          `SELECT
+            name,
+            amount_paise,
+            total_installments,
+            remaining_installments,
+            configuration_json
+          FROM financial_commitments
+          WHERE name = ?
+          ORDER BY created_at DESC
+          LIMIT 1`,
+          'test bike loan'
+        );
+
+        console.log('LOAN VERIFICATION:', loanRecord);
+
+        // Test reducing-balance calculation.
+        const reducingResult = calculateLoan({
+          principalPaise: 15000000,
+          annualInterestRate: 10,
+          tenureMonths: 48,
+          interestMethod: 'reducing',
+        });
+
+        // Test flat-interest calculation.
+        const flatResult = calculateLoan({
+          principalPaise: 15000000,
+          annualInterestRate: 10,
+          tenureMonths: 48,
+          interestMethod: 'flat',
+        });
+
+        const reducingSchedule = generateLoanSchedule({
+          principalPaise: 15000000,
+          annualInterestRate: 10,
+          tenureMonths: 48,
+          interestMethod: 'reducing',
+        });
+
+        const flatSchedule = generateLoanSchedule({
+          principalPaise: 15000000,
+          annualInterestRate: 10,
+          tenureMonths: 48,
+          interestMethod: 'flat',
+        });
+
+        const flatLastInstallment =
+          flatSchedule[flatSchedule.length - 1];
+
+        const flatTotalPrincipal = flatSchedule.reduce(
+          (sum, row) => sum + row.principalPaidPaise,
+          0
+        );
+
+        const firstInstallment = reducingSchedule[0];
+        const lastInstallment = reducingSchedule[47];
+        const totalPrincipal = reducingSchedule.reduce(
+          (sum, row) => sum + row.principalPaidPaise,
+          0
+        );
+
+        console.log('REDUCING EMI:', reducingResult);
+        console.log('FLAT EMI:', flatResult);
+
         // Read the inserted account.
         const account = await db.getFirstAsync<{
           name: string;
@@ -1078,11 +1156,50 @@ export default function DatabaseTestScreen() {
         if (active) {
           setResult(
             `SUCCESS!\n\nCategories: ${categories?.count ?? 0}` +
-            `\nInserted account: ${account.name}` +
-            `\nBalance: ₹${(account.opening_balance_paise / 100).toFixed(2)}` +
-            `\n\nBudget tables created: ${budgetTables.length}/15` +
-            `\n${budgetTables.map((table) => '✓ ' + table.name).join('\n')}` +
-            '\n\nTemporary test record verified.'
+              `\nInserted account: ${account.name}` +
+              `\nBalance: ₹${(account.opening_balance_paise / 100).toFixed(2)}` +
+              `\n\nBudget tables created: ${budgetTables.length}/15` +
+              `\n${budgetTables.map((table) => '✓ ' + table.name).join('\n')}` +
+              `\n\nLoan verification: ${loanRecord ? 'FOUND' : 'NOT FOUND'}` +
+              (loanRecord
+                ? `\nName: ${loanRecord.name}` +
+                  `\nEMI: ₹${(loanRecord.amount_paise / 100).toFixed(2)}` +
+                  `\nTotal installments: ${loanRecord.total_installments}` +
+                  `\nRemaining installments: ${loanRecord.remaining_installments}` +
+                  `\nConfiguration: ${loanRecord.configuration_json}`
+                : '') +
+              `\n\nEMI CALCULATION TESTS` +
+              `\n\nReducing Balance:` +
+              `\nMonthly EMI: ₹${(reducingResult.monthlyEmiPaise / 100).toFixed(2)}` +
+              `\nTotal Interest: ₹${(reducingResult.totalInterestPaise / 100).toFixed(2)}` +
+              `\nTotal Payment: ₹${(reducingResult.totalPaymentPaise / 100).toFixed(2)}` +
+              `\n\nFlat Interest:` +
+              `\nMonthly EMI: ₹${(flatResult.monthlyEmiPaise / 100).toFixed(2)}` +
+              `\nTotal Interest: ₹${(flatResult.totalInterestPaise / 100).toFixed(2)}` +
+              `\nTotal Payment: ₹${(flatResult.totalPaymentPaise / 100).toFixed(2)}` +
+              `\n\nAMORTIZATION SCHEDULE TEST` +
+              `\nTotal installments: ${reducingSchedule.length}` +
+              `\nTotal principal paid: ₹${(totalPrincipal / 100).toFixed(2)}` +
+              `\n\nFirst installment:` +
+              `\nOpening principal: ₹${(firstInstallment.openingPrincipalPaise / 100).toFixed(2)}` +
+              `\nEMI: ₹${(firstInstallment.emiPaise / 100).toFixed(2)}` +
+              `\nInterest: ₹${(firstInstallment.interestPaise / 100).toFixed(2)}` +
+              `\nPrincipal paid: ₹${(firstInstallment.principalPaidPaise / 100).toFixed(2)}` +
+              `\nClosing principal: ₹${(firstInstallment.closingPrincipalPaise / 100).toFixed(2)}` +
+              `\n\nFinal installment:` +
+              `\nEMI: ₹${(lastInstallment.emiPaise / 100).toFixed(2)}` +
+              `\nClosing principal: ₹${(lastInstallment.closingPrincipalPaise / 100).toFixed(2)}` +
+              `\n\nFLAT INTEREST SCHEDULE TEST` +
+              `\nTotal installments: ${flatSchedule.length}` +
+              `\nTotal principal paid: ₹${(flatTotalPrincipal / 100).toFixed(2)}` +
+              `\n\nFirst installment:` +
+              `\nEMI: ₹${(flatSchedule[0].emiPaise / 100).toFixed(2)}` +
+              `\nInterest: ₹${(flatSchedule[0].interestPaise / 100).toFixed(2)}` +
+              `\nPrincipal paid: ₹${(flatSchedule[0].principalPaidPaise / 100).toFixed(2)}` +
+              `\n\nFinal installment:` +
+              `\nEMI: ₹${(flatLastInstallment.emiPaise / 100).toFixed(2)}` +
+              `\nClosing principal: ₹${(flatLastInstallment.closingPrincipalPaise / 100).toFixed(2)}` +
+              '\n\nTemporary test record verified.'
           );
         }
       } catch (error) {
@@ -1112,19 +1229,19 @@ export default function DatabaseTestScreen() {
   }, [db]);
 
   return (
-    <View style={styles.container}>
+    <ScrollView contentContainerStyle={styles.container}>
       <Text style={styles.title}>FINASTA Database Test</Text>
       <ActivityIndicator color="#236B4C" />
       <Text style={styles.result}>{result}</Text>
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
-    flex: 1,
+    flexGrow: 1,
     backgroundColor: '#F5F2EA',
-    justifyContent: 'center',
+    justifyContent: 'flex-start',
     alignItems: 'center',
     padding: 28,
   },

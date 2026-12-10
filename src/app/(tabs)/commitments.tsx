@@ -45,6 +45,13 @@ export default function CommitmentsScreen() {
     new Date().toISOString().slice(0, 10)
   );
   const [nextDueDate, setNextDueDate] = useState('');
+  const [trackAsLoan, setTrackAsLoan] = useState(false);
+  const [principal, setPrincipal] = useState('');
+  const [interestRate, setInterestRate] = useState('');
+  const [tenure, setTenure] = useState('');
+  const [interestMethod, setInterestMethod] = useState<
+    'reducing' | 'flat'
+  >('reducing');
 
   const loadCommitments = useCallback(async () => {
     try {
@@ -102,10 +109,54 @@ export default function CommitmentsScreen() {
       return;
     }
 
+    if (type === 'emi' && trackAsLoan) {
+      const principalValue = Number(principal);
+      const interestValue = Number(interestRate);
+      const tenureValue = Number(tenure);
+
+      if (!Number.isFinite(principalValue) || principalValue <= 0) {
+        Alert.alert('Invalid principal', 'Enter a valid loan principal.');
+        return;
+      }
+
+      if (!Number.isFinite(interestValue) || interestValue < 0) {
+        Alert.alert(
+          'Invalid interest rate',
+          'Enter a valid annual interest rate.'
+        );
+        return;
+      }
+
+      if (!Number.isInteger(tenureValue) || tenureValue <= 0) {
+        Alert.alert(
+          'Invalid tenure',
+          'Enter the loan tenure in whole months.'
+        );
+        return;
+      }
+    }
+
     try {
       const id = `commitment-${Date.now()}-${Math.random()
         .toString(36)
         .slice(2, 8)}`;
+
+      const isLoan = type === 'emi' && trackAsLoan;
+      const principalPaise = isLoan
+        ? Math.round(Number(principal) * 100)
+        : null;
+
+      const loanConfig = isLoan
+        ? {
+            loan: {
+              principalPaise,
+              outstandingPrincipalPaise: principalPaise,
+              annualInterestRate: Number(interestRate),
+              tenureMonths: Number(tenure),
+              interestMethod,
+            },
+          }
+        : {};
 
       await db.runAsync(
         `INSERT INTO financial_commitments (
@@ -116,20 +167,31 @@ export default function CommitmentsScreen() {
           frequency,
           start_date,
           next_due_date,
+          total_installments,
+          remaining_installments,
+          configuration_json,
           is_active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
         id,
         name.trim(),
         type,
         Math.round(amountValue * 100),
         frequency,
         startDate,
-        nextDueDate || null
+        nextDueDate || null,
+        isLoan ? Number(tenure) : null,
+        isLoan ? Number(tenure) : null,
+        JSON.stringify(loanConfig)
       );
 
       setName('');
       setAmount('');
       setNextDueDate('');
+      setTrackAsLoan(false);
+      setPrincipal('');
+      setInterestRate('');
+      setTenure('');
+      setInterestMethod('reducing');
       setShowForm(false);
 
       await loadCommitments();
@@ -215,6 +277,86 @@ export default function CommitmentsScreen() {
               </Pressable>
             ))}
           </View>
+
+          {type === 'emi' && (
+            <>
+              <Pressable
+                style={styles.choiceRow}
+                onPress={() => setTrackAsLoan(!trackAsLoan)}
+              >
+                <Text style={styles.formLabel}>
+                  {trackAsLoan ? '☑ Track as a loan' : '☐ Track as a loan'}
+                </Text>
+              </Pressable>
+
+              {trackAsLoan && (
+                <>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Original loan principal (₹)"
+                    keyboardType="decimal-pad"
+                    value={principal}
+                    onChangeText={setPrincipal}
+                  />
+
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Annual interest rate (%)"
+                    keyboardType="decimal-pad"
+                    value={interestRate}
+                    onChangeText={setInterestRate}
+                  />
+
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Loan tenure (months)"
+                    keyboardType="number-pad"
+                    value={tenure}
+                    onChangeText={setTenure}
+                  />
+
+                  <Text style={styles.formLabel}>Interest method</Text>
+                  <View style={styles.choiceRow}>
+                    <Pressable
+                      style={[
+                        styles.choice,
+                        interestMethod === 'reducing' && styles.choiceActive,
+                      ]}
+                      onPress={() => setInterestMethod('reducing')}
+                    >
+                      <Text
+                        style={
+                          interestMethod === 'reducing'
+                            ? styles.choiceTextActive
+                            : styles.choiceText
+                        }
+                      >
+                        Reducing balance
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      style={[
+                        styles.choice,
+                        interestMethod === 'flat' && styles.choiceActive,
+                      ]}
+                      onPress={() => setInterestMethod('flat')}
+                    >
+                      <Text
+                        style={
+                          interestMethod === 'flat'
+                            ? styles.choiceTextActive
+                            : styles.choiceText
+                        }
+                      >
+                        Flat interest
+                      </Text>
+                    </Pressable>
+                  </View>
+                </>
+              )}
+            </>
+          )}
 
           <Text style={styles.formLabel}>Frequency</Text>
           <View style={styles.choiceRow}>
