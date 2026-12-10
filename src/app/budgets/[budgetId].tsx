@@ -38,6 +38,11 @@ type Category = {
   name: string;
 };
 
+type CategorySpending = {
+  category_id: string;
+  spent_paise: number;
+};
+
 const COLORS = {
   background: '#F5F2EA',
   navy: '#172D40',
@@ -63,6 +68,10 @@ export default function BudgetDetailsScreen() {
   const [overallAllocation, setOverallAllocation] =
     useState<Allocation | null>(null);
   const [allocations, setAllocations] = useState<Allocation[]>([]);
+  const [categorySpending, setCategorySpending] = useState<
+    CategorySpending[]
+  >([]);
+  const [overallSpent, setOverallSpent] = useState(0);
   const [loading, setLoading] = useState(true);
   const [categories, setCategories] = useState<Category[]>([]);
   const [showAllocationForm, setShowAllocationForm] = useState(false);
@@ -93,6 +102,54 @@ export default function BudgetDetailsScreen() {
       );
 
       setCategories(categoryRows);
+
+      const activePeriod = await db.getFirstAsync<{
+        id: string;
+        period_start: string;
+        period_end: string;
+      }>(
+        `SELECT id, period_start, period_end
+         FROM budget_periods
+         WHERE budget_id = ? AND status = 'active'
+         ORDER BY period_start DESC
+         LIMIT 1`,
+        budgetId
+      );
+
+      if (activePeriod) {
+        const categorySpendingRows =
+          await db.getAllAsync<CategorySpending>(
+            `SELECT
+               category_id,
+               COALESCE(SUM(amount_paise), 0) AS spent_paise
+             FROM transactions
+             WHERE type = 'expense'
+               AND category_id IS NOT NULL
+               AND substr(occurred_at, 1, 10) >= ?
+               AND substr(occurred_at, 1, 10) <= ?
+             GROUP BY category_id`,
+            activePeriod.period_start,
+            activePeriod.period_end
+          );
+
+        const overallSpendingRow = await db.getFirstAsync<{
+          total_spent: number;
+        }>(
+          `SELECT COALESCE(SUM(amount_paise), 0) AS total_spent
+           FROM transactions
+           WHERE type = 'expense'
+             AND substr(occurred_at, 1, 10) >= ?
+             AND substr(occurred_at, 1, 10) <= ?`,
+          activePeriod.period_start,
+          activePeriod.period_end
+        );
+
+        setCategorySpending(categorySpendingRows);
+        setOverallSpent(overallSpendingRow?.total_spent ?? 0);
+      } else {
+        setCategorySpending([]);
+        setOverallSpent(0);
+      }
 
       const overallRow = await db.getFirstAsync<Allocation>(
         `SELECT
@@ -156,6 +213,23 @@ export default function BudgetDetailsScreen() {
   );
 
   const unallocatedAmount = overallLimit - allocatedAmount;
+
+  const overallRemaining = overallLimit - overallSpent;
+
+  const overallProgress =
+    overallLimit > 0
+      ? Math.min(overallSpent / overallLimit, 1)
+      : 0;
+
+  const getCategorySpent = (categoryId: string | null) => {
+    if (!categoryId) return 0;
+
+    return (
+      categorySpending.find(
+        (item) => item.category_id === categoryId
+      )?.spent_paise ?? 0
+    );
+  };
 
   const startEditingAllocation = (item: Allocation) => {
     const category = categories.find(
@@ -440,6 +514,31 @@ export default function BudgetDetailsScreen() {
               Your total spending limit
             </Text>
 
+            <View style={styles.spendingSummary}>
+              <View>
+                <Text style={styles.spendingLabel}>SPENT</Text>
+                <Text style={styles.spendingValue}>
+                  {formatMoney(overallSpent)}
+                </Text>
+              </View>
+
+              <View>
+                <Text style={styles.spendingLabel}>REMAINING</Text>
+                <Text style={styles.spendingValue}>
+                  {formatMoney(overallRemaining)}
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.progressTrack}>
+              <View
+                style={[
+                  styles.progressFill,
+                  { width: `${overallProgress * 100}%` },
+                ]}
+              />
+            </View>
+
             <View style={styles.overallDivider} />
 
             <View style={styles.overallFooter}>
@@ -588,6 +687,55 @@ export default function BudgetDetailsScreen() {
                     </Text>
                   </View>
 
+                  {(() => {
+                    const spent = getCategorySpent(item.category_id);
+                    const remaining = item.limit_paise - spent;
+                    const progress =
+                      item.limit_paise > 0
+                        ? Math.min(spent / item.limit_paise, 1)
+                        : 0;
+
+                    return (
+                      <View style={styles.categorySpending}>
+                        <View style={styles.spendingRow}>
+                          <Text style={styles.categorySpendingText}>
+                            Spent: {formatMoney(spent)}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.categorySpendingText,
+                              remaining < 0 && styles.negativeAmount,
+                            ]}
+                          >
+                            Remaining: {formatMoney(remaining)}
+                          </Text>
+                        </View>
+
+                        <View style={styles.categoryProgressTrack}>
+                          <View
+                            style={[
+                              styles.categoryProgressFill,
+                              {
+                                width: `${progress * 100}%`,
+                                backgroundColor:
+                                  spent > item.limit_paise
+                                    ? '#C34A4A'
+                                    : COLORS.green,
+                              },
+                            ]}
+                          />
+                        </View>
+
+                        {spent > item.limit_paise && (
+                          <Text style={styles.overBudgetWarning}>
+                            Over budget by{' '}
+                            {formatMoney(spent - item.limit_paise)}
+                          </Text>
+                        )}
+                      </View>
+                    );
+                  })()}
+
                   <View style={styles.allocationActions}>
                     <Pressable
                       onPress={() => startEditingAllocation(item)}
@@ -701,6 +849,35 @@ const styles = StyleSheet.create({
   overallDescription: {
     color: '#C6D5D0',
     fontSize: 13,
+  },
+  spendingSummary: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 8,
+  },
+  spendingLabel: {
+    color: '#AEBDB9',
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 1,
+  },
+  spendingValue: {
+    color: COLORS.white,
+    fontSize: 16,
+    fontWeight: '800',
+    marginTop: 5,
+  },
+  progressTrack: {
+    height: 8,
+    backgroundColor: '#405467',
+    borderRadius: 10,
+    overflow: 'hidden',
+    marginTop: 8,
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: '#62B58B',
+    borderRadius: 10,
   },
   overallDivider: {
     height: 1,
@@ -882,6 +1059,36 @@ const styles = StyleSheet.create({
     color: COLORS.navy,
     fontSize: 17,
     fontWeight: '800',
+  },
+  categorySpending: {
+    marginTop: 14,
+    gap: 8,
+  },
+  spendingRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  categorySpendingText: {
+    color: COLORS.muted,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  categoryProgressTrack: {
+    height: 6,
+    backgroundColor: '#E8EDE8',
+    borderRadius: 10,
+    overflow: 'hidden',
+  },
+  categoryProgressFill: {
+    height: '100%',
+    borderRadius: 10,
+  },
+  overBudgetWarning: {
+    color: '#B33A3A',
+    fontSize: 12,
+    fontWeight: '700',
   },
   allocationActions: {
     flexDirection: 'row',
