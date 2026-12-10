@@ -1010,6 +1010,22 @@ export default function DatabaseTestScreen() {
           );
         }
 
+        const commitmentSchema = await db.getAllAsync<{
+          name: string;
+          sql: string | null;
+        }>(
+          `SELECT name, sql
+           FROM sqlite_master
+           WHERE type = 'table'
+           AND name IN (
+             'financial_commitments',
+             'commitment_payments'
+           )
+           ORDER BY name`
+        );
+
+        console.log('COMMITMENT SCHEMA:', commitmentSchema);
+
         // Verify database foreign-key integrity.
         const foreignKeyErrors = await db.getAllAsync<{
           table: string;

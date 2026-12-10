@@ -48,6 +48,13 @@ export default function AppTabs() {
           md="swap_horiz"
         />
       </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="commitments">
+        <NativeTabs.Trigger.Label>Commitments</NativeTabs.Trigger.Label>
+        <NativeTabs.Trigger.Icon
+          sf="calendar"
+          md="event"
+        />
+      </NativeTabs.Trigger>
     </NativeTabs>
   );
 }
