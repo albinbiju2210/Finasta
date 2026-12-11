@@ -486,6 +486,23 @@ export async function initializeDatabase(
     END;
   `);
 
+  await database.execAsync(`
+    CREATE TRIGGER IF NOT EXISTS
+      prevent_linked_commitment_transaction_delete
+    BEFORE DELETE ON transactions
+    WHEN EXISTS (
+      SELECT 1
+      FROM commitment_payments
+      WHERE transaction_id = OLD.id
+    )
+    BEGIN
+      SELECT RAISE(
+        ABORT,
+        'Cannot delete a transaction linked to a commitment payment'
+      );
+    END;
+  `);
+
   // Commitment lookup indexes
   await database.execAsync(`
     CREATE INDEX IF NOT EXISTS idx_commitments_active_due
@@ -801,4 +818,132 @@ export async function initializeDatabase(
     1,
     'initial_finasta_schema'
   );
+
+  // Migration 2: Store actual EMI payment allocations.
+  const paymentMigration = await database.getFirstAsync<{ version: number }>(
+    'SELECT version FROM schema_migrations WHERE version = 2'
+  );
+
+  if (!paymentMigration) {
+    await database.withTransactionAsync(async () => {
+      const columns = await database.getAllAsync<{ name: string }>(
+        'PRAGMA table_info(commitment_payments)'
+      );
+
+      const columnNames = new Set(columns.map((column) => column.name));
+
+      if (!columnNames.has('installment_number')) {
+        await database.execAsync(`
+          ALTER TABLE commitment_payments
+          ADD COLUMN installment_number INTEGER
+          CHECK (installment_number IS NULL OR installment_number > 0);
+        `);
+      }
+
+      if (!columnNames.has('interest_paid_paise')) {
+        await database.execAsync(`
+          ALTER TABLE commitment_payments
+          ADD COLUMN interest_paid_paise INTEGER NOT NULL DEFAULT 0
+          CHECK (interest_paid_paise >= 0);
+        `);
+      }
+
+      if (!columnNames.has('principal_paid_paise')) {
+        await database.execAsync(`
+          ALTER TABLE commitment_payments
+          ADD COLUMN principal_paid_paise INTEGER NOT NULL DEFAULT 0
+          CHECK (principal_paid_paise >= 0);
+        `);
+      }
+
+      await database.runAsync(
+        `INSERT INTO schema_migrations (version, name)
+         VALUES (?, ?)`,
+        2,
+        'commitment_payment_allocations'
+      );
+    });
+  }
+
+  // Migration 3: Track unapplied portions of commitment payments.
+  const unappliedMigration = await database.getFirstAsync<{ version: number }>(
+    'SELECT version FROM schema_migrations WHERE version = 3'
+  );
+
+  if (!unappliedMigration) {
+    await database.withTransactionAsync(async () => {
+      const columns = await database.getAllAsync<{ name: string }>(
+        'PRAGMA table_info(commitment_payments)'
+      );
+
+      const columnNames = new Set(columns.map((column) => column.name));
+
+      if (!columnNames.has('unapplied_paise')) {
+        await database.execAsync(`
+          ALTER TABLE commitment_payments
+          ADD COLUMN unapplied_paise INTEGER NOT NULL DEFAULT 0
+          CHECK (unapplied_paise >= 0);
+        `);
+      }
+
+      await database.runAsync(
+        `INSERT INTO schema_migrations (version, name)
+         VALUES (?, ?)`,
+        3,
+        'commitment_payment_unapplied_amount'
+      );
+    });
+  }
+
+  // Migration 4: Track manual allocations of unapplied payments.
+  const manualAllocationMigration =
+    await database.getFirstAsync<{ version: number }>(
+      'SELECT version FROM schema_migrations WHERE version = 4'
+    );
+
+  if (!manualAllocationMigration) {
+    await database.withTransactionAsync(async () => {
+      await database.execAsync(`
+        CREATE TABLE IF NOT EXISTS commitment_payment_allocations (
+          id TEXT PRIMARY KEY NOT NULL,
+          payment_id TEXT NOT NULL,
+          installment_number INTEGER NOT NULL
+            CHECK (installment_number > 0),
+          amount_paise INTEGER NOT NULL
+            CHECK (amount_paise > 0),
+          interest_paid_paise INTEGER NOT NULL DEFAULT 0
+            CHECK (interest_paid_paise >= 0),
+          principal_paid_paise INTEGER NOT NULL DEFAULT 0
+            CHECK (principal_paid_paise >= 0),
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+          CHECK (
+            amount_paise =
+            interest_paid_paise + principal_paid_paise
+          ),
+
+          FOREIGN KEY (payment_id)
+            REFERENCES commitment_payments(id)
+            ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS
+          idx_payment_allocations_payment
+        ON commitment_payment_allocations(payment_id);
+
+        CREATE INDEX IF NOT EXISTS
+          idx_payment_allocations_installment
+        ON commitment_payment_allocations(
+          installment_number
+        );
+      `);
+
+      await database.runAsync(
+        `INSERT INTO schema_migrations (version, name)
+         VALUES (?, ?)`,
+        4,
+        'manual_commitment_payment_allocations'
+      );
+    });
+  }
 }

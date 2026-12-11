@@ -32,6 +32,7 @@ export default function CommitmentsScreen() {
     frequency: string;
     next_due_date: string | null;
     remaining_installments: number | null;
+    configuration_json: string;
   };
 
   const [commitments, setCommitments] = useState<Commitment[]>([]);
@@ -63,7 +64,8 @@ export default function CommitmentsScreen() {
           amount_paise,
           frequency,
           next_due_date,
-          remaining_installments
+          remaining_installments,
+          configuration_json
         FROM financial_commitments
         WHERE is_active = 1
         ORDER BY next_due_date ASC`
@@ -424,44 +426,87 @@ export default function CommitmentsScreen() {
         </View>
       ) : (
         <View style={{ gap: 12 }}>
-          {commitments.map((item) => (
-            <Pressable
-              key={item.id}
-              style={styles.emptyCard}
-              onPress={() =>
-                router.push({
-                  pathname: '/commitments/[id]',
-                  params: { id: item.id },
-                })
-              }
-            >
-              <Text style={styles.emptyTitle}>{item.name}</Text>
+          {commitments.map((item) => {
+            let isLoan = false;
 
-              <Text style={styles.emptyDescription}>
-                {item.commitment_type.replace('_', ' ').toUpperCase()}
-              </Text>
+            try {
+              const config = JSON.parse(item.configuration_json || '{}');
+              isLoan = Boolean(config.loan);
+            } catch {
+              isLoan = false;
+            }
 
-              <Text style={styles.amount}>
-                ₹{(item.amount_paise / 100).toLocaleString('en-IN', {
-                  minimumFractionDigits: 2,
-                })}
-              </Text>
+            return (
+              <View key={item.id} style={styles.emptyCard}>
+                {/* Card information and details navigation */}
+                <Pressable
+                  onPress={() =>
+                    router.push({
+                      pathname: '/commitments/[id]',
+                      params: { id: item.id },
+                    })
+                  }
+                  style={styles.cardContent}
+                >
+                  <Text style={styles.emptyTitle}>{item.name}</Text>
 
-              <Text style={styles.emptyDescription}>
-                Frequency: {item.frequency}
-              </Text>
+                  <Text style={styles.emptyDescription}>
+                    {item.commitment_type.replace('_', ' ').toUpperCase()}
+                  </Text>
 
-              <Text style={styles.emptyDescription}>
-                Next due: {item.next_due_date ?? 'Not scheduled'}
-              </Text>
+                  <Text style={styles.amount}>
+                    ₹{(item.amount_paise / 100).toLocaleString('en-IN', {
+                      minimumFractionDigits: 2,
+                    })}
+                  </Text>
 
-              {item.remaining_installments !== null && (
-                <Text style={styles.emptyDescription}>
-                  Remaining installments: {item.remaining_installments}
-                </Text>
-              )}
-            </Pressable>
-          ))}
+                  <Text style={styles.emptyDescription}>
+                    Frequency: {item.frequency}
+                  </Text>
+
+                  <Text style={styles.emptyDescription}>
+                    Next due: {item.next_due_date ?? 'Not scheduled'}
+                  </Text>
+
+                  {item.remaining_installments !== null && (
+                    <Text style={styles.emptyDescription}>
+                      Remaining installments: {item.remaining_installments}
+                    </Text>
+                  )}
+                </Pressable>
+
+                {/* Card actions */}
+                <View style={styles.cardActions}>
+                  <Pressable
+                    style={styles.detailsButton}
+                    onPress={() =>
+                      router.push({
+                        pathname: '/commitments/[id]',
+                        params: { id: item.id },
+                      })
+                    }
+                  >
+                    <Text style={styles.detailsButtonText}>
+                      View Details
+                    </Text>
+                  </Pressable>
+
+                  {isLoan && (
+                    <Pressable
+                      style={styles.paymentButton}
+                      onPress={() =>
+                        router.push(`/commitments/${item.id}/payment`)
+                      }
+                    >
+                      <Text style={styles.paymentButtonText}>
+                        Record Payment
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+            );
+          })}
         </View>
       )}
     </ScrollView>
@@ -575,6 +620,36 @@ const styles = StyleSheet.create({
     padding: 22,
     marginTop: 16,
     gap: 10,
+  },
+  cardContent: {
+    gap: 10,
+  },
+  cardActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 8,
+  },
+  detailsButton: {
+    flex: 1,
+    padding: 13,
+    borderRadius: 10,
+    alignItems: 'center',
+    backgroundColor: '#F0F2EF',
+  },
+  detailsButtonText: {
+    color: COLORS.navy,
+    fontWeight: '800',
+  },
+  paymentButton: {
+    flex: 1,
+    padding: 13,
+    borderRadius: 10,
+    alignItems: 'center',
+    backgroundColor: COLORS.green,
+  },
+  paymentButtonText: {
+    color: COLORS.white,
+    fontWeight: '800',
   },
   emptyTitle: {
     color: COLORS.navy,

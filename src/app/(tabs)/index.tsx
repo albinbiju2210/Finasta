@@ -51,6 +51,7 @@ export default function HomeScreen() {
   const [expenses, setExpenses] = useState(0);
   const [recentTransactions, setRecentTransactions] = useState<
     {
+      id: string;
       title: string;
       category: string;
       date: string;
@@ -119,6 +120,7 @@ export default function HomeScreen() {
         );
 
         const recentResults = await database.getAllAsync<{
+          id: string;
           description: string;
           category_name: string | null;
           type: 'income' | 'expense';
@@ -126,6 +128,7 @@ export default function HomeScreen() {
           occurred_at: string;
         }>(`
           SELECT
+            t.id,
             t.description,
             c.name AS category_name,
             t.type,
@@ -163,6 +166,7 @@ export default function HomeScreen() {
                     });
 
               return {
+                id: item.id,
                 title: item.description,
                 category: item.category_name ?? item.type,
                 date,
@@ -302,7 +306,7 @@ export default function HomeScreen() {
             )}
             {recentTransactions.map((item, index) => (
               <View
-                key={item.title}
+                key={item.id}
                 style={[
                   styles.transaction,
                   index !== recentTransactions.length - 1 &&

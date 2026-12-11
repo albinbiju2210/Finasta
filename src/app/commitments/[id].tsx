@@ -108,6 +108,11 @@ export default function CommitmentDetailsScreen() {
 
   const loan = loanConfiguration.loan;
 
+  console.log('Commitment:', commitment.name);
+  console.log('Active:', commitment.is_active);
+  console.log('Configuration:', commitment.configuration_json);
+  console.log('Loan:', loan);
+
   const loanSchedule = loan
     ? generateLoanSchedule({
         principalPaise: loan.principalPaise,
@@ -213,6 +218,17 @@ export default function CommitmentDetailsScreen() {
             </View>
           ))}
         </View>
+      )}
+
+      {loan && commitment.is_active === 1 && (
+        <Pressable
+          style={styles.button}
+          onPress={() =>
+            router.push(`/commitments/${commitment.id}/payment`)
+          }
+        >
+          <Text style={styles.buttonText}>Record Payment</Text>
+        </Pressable>
       )}
 
       <View style={styles.detailsCard}>

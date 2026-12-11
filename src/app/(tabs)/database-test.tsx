@@ -8,6 +8,9 @@ import {
 import { useSQLiteContext } from 'expo-sqlite';
 import { calculateLoan } from '@/core/loan-calculations';
 import { generateLoanSchedule } from '@/core/loan-schedule';
+import { allocateLoanPayment } from '@/core/loan-payment';
+import { recordCommitmentPayment } from '@/core/commitment-payments';
+import { allocateUnappliedPayment } from '@/core/commitment-payment-allocations';
 
 export default function DatabaseTestScreen() {
   const db = useSQLiteContext();
@@ -61,6 +64,17 @@ export default function DatabaseTestScreen() {
         );
 
         console.log('Latest migration:', migration);
+
+        const migration4 = await db.getFirstAsync<{
+          version: number;
+          name: string;
+        }>(
+          `SELECT version, name
+           FROM schema_migrations
+           WHERE version = 4`
+        );
+
+        console.log('MIGRATION 4:', migration4);
 
         // Verify migration records are not duplicated.
         const migrationCount = await db.getFirstAsync<{
@@ -1071,6 +1085,7 @@ export default function DatabaseTestScreen() {
 
         // Verify saved loan configuration.
         const loanRecord = await db.getFirstAsync<{
+          id: string;
           name: string;
           amount_paise: number;
           total_installments: number | null;
@@ -1078,6 +1093,7 @@ export default function DatabaseTestScreen() {
           configuration_json: string;
         }>(
           `SELECT
+            id,
             name,
             amount_paise,
             total_installments,
@@ -1091,6 +1107,732 @@ export default function DatabaseTestScreen() {
         );
 
         console.log('LOAN VERIFICATION:', loanRecord);
+
+        // Read-only diagnostic: inspect actual payments for Test Bike Loan.
+        if (loanRecord) {
+          const paymentLedger = await db.getAllAsync<{
+            installment_number: number | null;
+            amount_paise: number;
+            interest_paid_paise: number | null;
+            principal_paid_paise: number | null;
+            unapplied_paise: number | null;
+            transaction_id: string | null;
+          }>(
+            `SELECT
+               installment_number,
+               amount_paise,
+               interest_paid_paise,
+               principal_paid_paise,
+               unapplied_paise,
+               transaction_id
+             FROM commitment_payments
+             WHERE commitment_id = ?
+             ORDER BY created_at`,
+            loanRecord.id
+          );
+
+          console.log('TEST BIKE LOAN PAYMENT LEDGER:', paymentLedger);
+        }
+
+        // Integration test: record a partial EMI payment safely.
+        if (!loanRecord) {
+          throw new Error('Test Bike Loan not found.');
+        }
+
+        const testAccount = await db.getFirstAsync<{ id: string }>(
+          `SELECT id FROM accounts
+           WHERE name = ? COLLATE NOCASE
+           LIMIT 1`,
+          'test'
+        );
+
+        const billsCategory = await db.getFirstAsync<{ id: string }>(
+          `SELECT id FROM categories
+           WHERE name = ? COLLATE NOCASE AND type = 'expense'
+           LIMIT 1`,
+          'Bills'
+        );
+
+        if (!testAccount || !billsCategory) {
+          throw new Error('Test account or Bills category not found.');
+        }
+
+        const sourceLoan = await db.getFirstAsync<{
+          configuration_json: string;
+          frequency: string;
+          start_date: string;
+        }>(
+          `SELECT configuration_json, frequency, start_date
+           FROM financial_commitments
+           WHERE id = ?`,
+          loanRecord.id
+        );
+
+        if (!sourceLoan) {
+          throw new Error('Could not load the source loan.');
+        }
+
+        const testLoanConfig = JSON.parse(sourceLoan.configuration_json);
+
+        if (!testLoanConfig.loan) {
+          throw new Error('Loan configuration is missing.');
+        }
+
+        // Reset only the temporary test copy to a fresh loan.
+        testLoanConfig.loan.outstandingPrincipalPaise =
+          testLoanConfig.loan.principalPaise;
+
+        const freshTestLoanConfig = JSON.stringify(testLoanConfig);
+
+        const serviceTestId = `payment_service_test_${Date.now()}`;
+        const serviceTestName = `SERVICE TEST ${serviceTestId}`;
+        let serviceTestTransactionId: string | undefined;
+        let serviceTestSecondTransactionId: string | undefined;
+        let serviceTestThirdTransactionId: string | undefined;
+
+        try {
+          // Create an isolated copy of the test loan.
+          await db.runAsync(
+            `INSERT INTO financial_commitments
+              (id, name, commitment_type, amount_paise,
+               frequency, start_date, next_due_date,
+               total_installments, remaining_installments,
+               configuration_json)
+             VALUES (?, ?, 'emi', ?, ?, ?, ?, ?, ?, ?)`,
+            serviceTestId,
+            serviceTestName,
+            380439,
+            'monthly',
+            sourceLoan.start_date,
+            '2027-01-31',
+            48,
+            48,
+            freshTestLoanConfig
+          );
+
+          // Record a partial payment of ₹2,000.
+          const paymentResult = await recordCommitmentPayment(db, {
+            commitmentId: serviceTestId,
+            accountId: testAccount.id,
+            categoryId: billsCategory.id,
+            paymentAmountPaise: 200000,
+            paidAt: new Date().toISOString(),
+            notes: 'Temporary payment-service integration test',
+          });
+
+          serviceTestTransactionId = paymentResult.transactionId;
+
+          // Verify the allocation.
+          if (
+            paymentResult.interestPaidPaise !== 125000 ||
+            paymentResult.principalPaidPaise !== 75000 ||
+            paymentResult.unappliedPaise !== 0 ||
+            paymentResult.outstandingPrincipalPaise !== 14925000 ||
+            paymentResult.remainingInstallments !== 48
+          ) {
+            throw new Error(
+              `Unexpected payment allocation: ${JSON.stringify(paymentResult)}`
+            );
+          }
+
+          const firstPaymentDueDate = await db.getFirstAsync<{
+            next_due_date: string | null;
+          }>(
+            `SELECT next_due_date
+             FROM financial_commitments
+             WHERE id = ?`,
+            serviceTestId
+          );
+
+          if (firstPaymentDueDate?.next_due_date !== '2027-01-31') {
+            throw new Error(
+              'Due date changed before the instalment was fully paid.'
+            );
+          }
+
+          console.log('PARTIAL PAYMENT DUE-DATE TEST PASSED.');
+
+          // Verify that both database records were saved.
+          const savedPayment = await db.getFirstAsync<{
+            amount_paise: number;
+            interest_paid_paise: number;
+            principal_paid_paise: number;
+            unapplied_paise: number;
+          }>(
+            `SELECT amount_paise, interest_paid_paise,
+                    principal_paid_paise, unapplied_paise
+             FROM commitment_payments
+             WHERE id = ?`,
+            paymentResult.paymentId
+          );
+
+          const savedTransaction = await db.getFirstAsync<{
+            amount_paise: number;
+            type: string;
+          }>(
+            `SELECT amount_paise, type
+             FROM transactions
+             WHERE id = ?`,
+            paymentResult.transactionId
+          );
+
+          if (
+            !savedPayment ||
+            savedPayment.amount_paise !== 200000 ||
+            savedPayment.interest_paid_paise !== 125000 ||
+            savedPayment.principal_paid_paise !== 75000 ||
+            savedPayment.unapplied_paise !== 0
+          ) {
+            throw new Error('Saved commitment payment verification failed.');
+          }
+
+          if (
+            !savedTransaction ||
+            savedTransaction.amount_paise !== 200000 ||
+            savedTransaction.type !== 'expense'
+          ) {
+            throw new Error('Saved expense transaction verification failed.');
+          }
+
+          // Complete the first instalment with a second partial payment.
+          const secondPaymentResult = await recordCommitmentPayment(db, {
+            commitmentId: serviceTestId,
+            accountId: testAccount.id,
+            categoryId: billsCategory.id,
+            paymentAmountPaise: 180439,
+            paidAt: new Date().toISOString(),
+            notes: 'Temporary second partial-payment integration test',
+          });
+
+          serviceTestSecondTransactionId = secondPaymentResult.transactionId;
+
+          if (
+            secondPaymentResult.installmentNumber !== 1 ||
+            secondPaymentResult.interestPaidPaise !== 0 ||
+            secondPaymentResult.principalPaidPaise !== 180439 ||
+            secondPaymentResult.unappliedPaise !== 0 ||
+            secondPaymentResult.outstandingPrincipalPaise !== 14744561 ||
+            secondPaymentResult.remainingInstallments !== 47
+          ) {
+            throw new Error(
+              `Second partial payment did not complete the first instalment: ${JSON.stringify(secondPaymentResult)}`
+            );
+          }
+
+          const updatedDueDate = await db.getFirstAsync<{
+            next_due_date: string | null;
+          }>(
+            `SELECT next_due_date
+             FROM financial_commitments
+             WHERE id = ?`,
+            serviceTestId
+          );
+
+          if (updatedDueDate?.next_due_date !== '2027-02-28') {
+            throw new Error(
+              `Monthly due-date advancement failed. Expected 2027-02-28, received ${updatedDueDate?.next_due_date}`
+            );
+          }
+
+          console.log(
+            'MONTHLY DUE-DATE ADVANCEMENT TEST PASSED:',
+            updatedDueDate.next_due_date
+          );
+
+          // Verify that a manually supplied monthly due date overrides auto-advancement.
+          const overridePaymentResult = await recordCommitmentPayment(db, {
+            commitmentId: serviceTestId,
+            accountId: testAccount.id,
+            categoryId: billsCategory.id,
+            paymentAmountPaise: 380439,
+            paidAt: new Date().toISOString(),
+            nextDueDate: '2027-03-20',
+            notes: 'Temporary monthly due-date override test',
+          });
+
+          serviceTestThirdTransactionId = overridePaymentResult.transactionId;
+
+          const overriddenDueDate = await db.getFirstAsync<{
+            next_due_date: string | null;
+          }>(
+            `SELECT next_due_date
+             FROM financial_commitments
+             WHERE id = ?`,
+            serviceTestId
+          );
+
+          if (
+            overridePaymentResult.installmentNumber !== 2 ||
+            overriddenDueDate?.next_due_date !== '2027-03-20'
+          ) {
+            throw new Error(
+              `Monthly due-date override failed. Received: ${overriddenDueDate?.next_due_date}`
+            );
+          }
+
+          console.log(
+            'MONTHLY DUE-DATE OVERRIDE TEST PASSED:',
+            overriddenDueDate.next_due_date
+          );
+
+          console.log(
+            'SECOND PARTIAL PAYMENT TEST PASSED:',
+            secondPaymentResult
+          );
+
+          console.log('PAYMENT SERVICE TEST PASSED:', paymentResult);
+        } finally {
+          // Remove linked payment first, then its transaction.
+          await db.runAsync(
+            'DELETE FROM commitment_payments WHERE commitment_id = ?',
+            serviceTestId
+          );
+
+          if (serviceTestTransactionId) {
+            await db.runAsync(
+              'DELETE FROM transactions WHERE id = ?',
+              serviceTestTransactionId
+            );
+          }
+
+          if (serviceTestSecondTransactionId) {
+            await db.runAsync(
+              'DELETE FROM transactions WHERE id = ?',
+              serviceTestSecondTransactionId
+            );
+          }
+
+          if (serviceTestThirdTransactionId) {
+            await db.runAsync(
+              'DELETE FROM transactions WHERE id = ?',
+              serviceTestThirdTransactionId
+            );
+          }
+
+          await db.runAsync(
+            'DELETE FROM financial_commitments WHERE id = ?',
+            serviceTestId
+          );
+
+          console.log('Payment-service temporary records cleaned up.');
+        }
+
+        // Integration test: manually allocate an unapplied EMI payment.
+        const manualAllocationTestId = `manual_allocation_test_${Date.now()}`;
+        const manualAllocationTestName = `MANUAL ALLOCATION TEST ${manualAllocationTestId}`;
+        let manualAllocationTransactionId: string | undefined;
+        let followUpTransactionId: string | undefined;
+
+        try {
+          // Create an isolated EMI commitment with a fresh outstanding balance.
+          const manualAllocationConfig = JSON.parse(
+            sourceLoan.configuration_json
+          );
+
+          manualAllocationConfig.loan.outstandingPrincipalPaise =
+            manualAllocationConfig.loan.principalPaise;
+
+          await db.runAsync(
+            `INSERT INTO financial_commitments
+              (id, name, commitment_type, amount_paise,
+               frequency, start_date, next_due_date,
+               total_installments, remaining_installments,
+               configuration_json)
+             VALUES (?, ?, 'emi', ?, 'monthly', ?, ?, ?, ?, ?)`,
+            manualAllocationTestId,
+            manualAllocationTestName,
+            380439,
+            sourceLoan.start_date,
+            '2027-01-31',
+            48,
+            48,
+            JSON.stringify(manualAllocationConfig)
+          );
+
+          // Record ₹7,608.78. This covers two full instalments.
+          const originalPayment = await recordCommitmentPayment(db, {
+            commitmentId: manualAllocationTestId,
+            accountId: testAccount.id,
+            categoryId: billsCategory.id,
+            paymentAmountPaise: 760878,
+            paidAt: new Date().toISOString(),
+            notes: 'Manual allocation integration test',
+          });
+
+          manualAllocationTransactionId = originalPayment.transactionId;
+
+          if (
+            originalPayment.installmentNumber !== 1 ||
+            originalPayment.unappliedPaise <= 0
+          ) {
+            throw new Error(
+              `Expected an unapplied balance. Received: ${JSON.stringify(originalPayment)}`
+            );
+          }
+
+          // Allocate only ₹1,000 first.
+          const firstAllocationAmount = 100000;
+
+          const firstAllocation = await allocateUnappliedPayment(db, {
+            paymentId: originalPayment.paymentId,
+            installmentNumber: 2,
+            amountPaise: firstAllocationAmount,
+          });
+
+          const expectedRemaining =
+            originalPayment.unappliedPaise - firstAllocationAmount;
+
+          if (
+            firstAllocation.amountPaise !== firstAllocationAmount ||
+            firstAllocation.remainingUnappliedPaise !== expectedRemaining
+          ) {
+            throw new Error('First partial allocation failed.');
+          }
+
+          // Allocate the remaining balance to the same instalment.
+          const secondAllocation = await allocateUnappliedPayment(db, {
+            paymentId: originalPayment.paymentId,
+            installmentNumber: 2,
+            amountPaise: expectedRemaining,
+          });
+
+          if (
+            secondAllocation.amountPaise !== expectedRemaining ||
+            secondAllocation.remainingUnappliedPaise !== 0
+          ) {
+            throw new Error('Second partial allocation failed.');
+          }
+
+          // Verify that over-allocation is rejected.
+          let overAllocationRejected = false;
+
+          try {
+            await allocateUnappliedPayment(db, {
+              paymentId: originalPayment.paymentId,
+              installmentNumber: 2,
+              amountPaise: 1,
+            });
+          } catch {
+            overAllocationRejected = true;
+          }
+
+          if (!overAllocationRejected) {
+            throw new Error('Over-allocation was not rejected.');
+          }
+
+          console.log('SPLIT EMI ALLOCATION TEST PASSED:', {
+            firstAllocationPaise: firstAllocation.amountPaise,
+            secondAllocationPaise: secondAllocation.amountPaise,
+            remainingUnappliedPaise:
+              secondAllocation.remainingUnappliedPaise,
+            overAllocationRejected,
+          });
+
+          // Verify the next payment skips the manually completed instalment.
+          const followUpPayment = await recordCommitmentPayment(db, {
+            commitmentId: manualAllocationTestId,
+            accountId: testAccount.id,
+            categoryId: billsCategory.id,
+            paymentAmountPaise: 380439,
+            paidAt: new Date().toISOString(),
+            notes: 'Next instalment regression test',
+          });
+
+          followUpTransactionId = followUpPayment.transactionId;
+
+          if (followUpPayment.installmentNumber !== 3) {
+            throw new Error(
+              `Expected next payment to select instalment 3, but selected ${followUpPayment.installmentNumber}.`
+            );
+          }
+
+          console.log('MANUAL ALLOCATION NEXT-INSTALLMENT TEST PASSED:', {
+            manuallyCompletedInstallment: 2,
+            nextPaymentInstallment: followUpPayment.installmentNumber,
+          });
+        } finally {
+          // Remove temporary records without touching the real test loan.
+          await db.runAsync(
+            'DELETE FROM commitment_payments WHERE commitment_id = ?',
+            manualAllocationTestId
+          );
+
+          if (manualAllocationTransactionId) {
+            await db.runAsync(
+              'DELETE FROM transactions WHERE id = ?',
+              manualAllocationTransactionId
+            );
+          }
+
+          if (followUpTransactionId) {
+            await db.runAsync(
+              'DELETE FROM transactions WHERE id = ?',
+              followUpTransactionId
+            );
+          }
+
+          await db.runAsync(
+            'DELETE FROM financial_commitments WHERE id = ?',
+            manualAllocationTestId
+          );
+
+          console.log('Manual allocation test records cleaned up.');
+        }
+
+        // Integration test: custom commitment requires a manual next due date.
+        const customTestId = `custom_payment_test_${Date.now()}`;
+        const customTestName = `CUSTOM TEST ${customTestId}`;
+        let customTestTransactionIds: string[] = [];
+
+        try {
+          await db.runAsync(
+            `INSERT INTO financial_commitments
+              (id, name, commitment_type, amount_paise,
+               frequency, start_date, next_due_date,
+               total_installments, remaining_installments,
+               configuration_json)
+             VALUES (?, ?, 'emi', ?, ?, ?, ?, ?, ?, ?)`,
+            customTestId,
+            customTestName,
+            380439,
+            'custom',
+            sourceLoan.start_date,
+            '2027-01-15',
+            48,
+            48,
+            sourceLoan.configuration_json
+          );
+
+          // Complete the first instalment using two payments.
+          const firstCustomPayment = await recordCommitmentPayment(db, {
+            commitmentId: customTestId,
+            accountId: testAccount.id,
+            categoryId: billsCategory.id,
+            paymentAmountPaise: 200000,
+            paidAt: new Date().toISOString(),
+          });
+
+          customTestTransactionIds.push(firstCustomPayment.transactionId);
+
+          let missingDateRejected = false;
+
+          try {
+            await recordCommitmentPayment(db, {
+              commitmentId: customTestId,
+              accountId: testAccount.id,
+              categoryId: billsCategory.id,
+              paymentAmountPaise: 180439,
+              paidAt: new Date().toISOString(),
+            });
+          } catch (error) {
+            missingDateRejected = String(error).includes(
+              'Enter the next due date for this custom commitment.'
+            );
+          }
+
+          if (!missingDateRejected) {
+            throw new Error(
+              'Custom commitment accepted completion without a next due date.'
+            );
+          }
+
+          // Confirm the failed payment did not create another transaction.
+          const paymentCountAfterRejection = await db.getFirstAsync<{
+            count: number;
+          }>(
+            `SELECT COUNT(*) AS count
+             FROM commitment_payments
+             WHERE commitment_id = ?`,
+            customTestId
+          );
+
+          if (paymentCountAfterRejection?.count !== 1) {
+            throw new Error(
+              'Rejected custom payment was not rolled back correctly.'
+            );
+          }
+
+          console.log('CUSTOM DUE-DATE REQUIRED TEST PASSED.');
+
+          // Retry with a manually supplied next due date.
+          const completedCustomPayment = await recordCommitmentPayment(db, {
+            commitmentId: customTestId,
+            accountId: testAccount.id,
+            categoryId: billsCategory.id,
+            paymentAmountPaise: 180439,
+            paidAt: new Date().toISOString(),
+            nextDueDate: '2027-02-20',
+          });
+
+          customTestTransactionIds.push(completedCustomPayment.transactionId);
+
+          const customDueDate = await db.getFirstAsync<{
+            next_due_date: string | null;
+          }>(
+            `SELECT next_due_date
+             FROM financial_commitments
+             WHERE id = ?`,
+            customTestId
+          );
+
+          if (customDueDate?.next_due_date !== '2027-02-20') {
+            throw new Error(
+              `Custom due-date update failed. Received: ${customDueDate?.next_due_date}`
+            );
+          }
+
+          console.log(
+            'CUSTOM DUE-DATE MANUAL UPDATE TEST PASSED:',
+            customDueDate.next_due_date
+          );
+        } finally {
+          await db.runAsync(
+            'DELETE FROM commitment_payments WHERE commitment_id = ?',
+            customTestId
+          );
+
+          for (const transactionId of customTestTransactionIds) {
+            await db.runAsync(
+              'DELETE FROM transactions WHERE id = ?',
+              transactionId
+            );
+          }
+
+          await db.runAsync(
+            'DELETE FROM financial_commitments WHERE id = ?',
+            customTestId
+          );
+
+          console.log('Custom payment test records cleaned up.');
+        }
+
+        // Integration tests: weekly, quarterly and yearly due-date advancement.
+        const frequencyTests = [
+          {
+            frequency: 'weekly',
+            currentDate: '2027-01-15',
+            expectedDate: '2027-01-22',
+          },
+          {
+            frequency: 'quarterly',
+            currentDate: '2027-01-31',
+            expectedDate: '2027-04-30',
+          },
+          {
+            frequency: 'yearly',
+            currentDate: '2027-02-28',
+            expectedDate: '2028-02-28',
+          },
+        ] as const;
+
+        for (const test of frequencyTests) {
+          const frequencyTestId =
+            `${test.frequency}_payment_test_${Date.now()}`;
+          const frequencyTestName = `FREQUENCY TEST ${frequencyTestId}`;
+
+          let frequencyTestTransactionId: string | undefined;
+
+          try {
+            await db.runAsync(
+              `INSERT INTO financial_commitments
+                (id, name, commitment_type, amount_paise,
+                 frequency, start_date, next_due_date,
+                 total_installments, remaining_installments,
+                 configuration_json)
+               VALUES (?, ?, 'emi', ?, ?, ?, ?, ?, ?, ?)`,
+              frequencyTestId,
+              frequencyTestName,
+              380439,
+              test.frequency,
+              sourceLoan.start_date,
+              test.currentDate,
+              48,
+              48,
+              sourceLoan.configuration_json
+            );
+
+            const paymentResult = await recordCommitmentPayment(db, {
+              commitmentId: frequencyTestId,
+              accountId: testAccount.id,
+              categoryId: billsCategory.id,
+              paymentAmountPaise: 380439,
+              paidAt: new Date().toISOString(),
+              notes: `Temporary ${test.frequency} advancement test`,
+            });
+
+            frequencyTestTransactionId = paymentResult.transactionId;
+
+            const savedDate = await db.getFirstAsync<{
+              next_due_date: string | null;
+            }>(
+              `SELECT next_due_date
+               FROM financial_commitments
+               WHERE id = ?`,
+              frequencyTestId
+            );
+
+            if (savedDate?.next_due_date !== test.expectedDate) {
+              throw new Error(
+                `${test.frequency} advancement failed. Expected ${test.expectedDate}, received ${savedDate?.next_due_date}`
+              );
+            }
+
+            console.log(
+              `${test.frequency.toUpperCase()} DUE-DATE TEST PASSED:`,
+              savedDate.next_due_date
+            );
+          } finally {
+            await db.runAsync(
+              'DELETE FROM commitment_payments WHERE commitment_id = ?',
+              frequencyTestId
+            );
+
+            if (frequencyTestTransactionId) {
+              await db.runAsync(
+                'DELETE FROM transactions WHERE id = ?',
+                frequencyTestTransactionId
+              );
+            }
+
+            await db.runAsync(
+              'DELETE FROM financial_commitments WHERE id = ?',
+              frequencyTestId
+            );
+          }
+        }
+
+        // One-time correction for the test loan's displayed EMI.
+        if (
+          loanRecord?.name.toLowerCase() === 'test bike loan' &&
+          loanRecord.amount_paise === 435600
+        ) {
+          const configuration = JSON.parse(
+            loanRecord.configuration_json
+          );
+
+          if (
+            configuration.loan?.principalPaise !== 15000000 ||
+            configuration.loan?.annualInterestRate !== 10 ||
+            configuration.loan?.tenureMonths !== 48 ||
+            configuration.loan?.interestMethod !== 'reducing'
+          ) {
+            throw new Error(
+              'Test loan configuration does not match. EMI was not changed.'
+            );
+          }
+
+          await db.runAsync(
+            `UPDATE financial_commitments
+             SET amount_paise = ?,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ? AND amount_paise = ?`,
+            380439,
+            loanRecord.id,
+            435600
+          );
+
+          console.log('Test Bike Loan EMI corrected to ₹3,804.39.');
+        }
 
         // Test reducing-balance calculation.
         const reducingResult = calculateLoan({
@@ -1129,6 +1871,70 @@ export default function DatabaseTestScreen() {
           (sum, row) => sum + row.principalPaidPaise,
           0
         );
+
+        // Test EMI payment allocation.
+        const allocationInstallment = reducingSchedule[0];
+
+        const partialPayment = allocateLoanPayment({
+          installment: allocationInstallment,
+          paymentAmountPaise: 200000,
+        });
+
+        const fullPayment = allocateLoanPayment({
+          installment: allocationInstallment,
+          paymentAmountPaise: allocationInstallment.emiPaise,
+        });
+
+        const excessPayment = allocateLoanPayment({
+          installment: allocationInstallment,
+          paymentAmountPaise: 500000,
+        });
+
+        // Verify partial payment.
+        if (
+          partialPayment.interestPaidPaise !== 125000 ||
+          partialPayment.principalPaidPaise !== 75000 ||
+          partialPayment.unappliedPaise !== 0
+        ) {
+          throw new Error('Partial EMI allocation test failed.');
+        }
+
+        // Verify full payment.
+        if (
+          fullPayment.interestPaidPaise !== allocationInstallment.interestPaise ||
+          fullPayment.principalPaidPaise !== allocationInstallment.principalPaidPaise ||
+          fullPayment.unappliedPaise !== 0
+        ) {
+          throw new Error('Full EMI allocation test failed.');
+        }
+
+        // Verify excess payment.
+        if (
+          excessPayment.unappliedPaise !==
+          500000 - allocationInstallment.emiPaise
+        ) {
+          throw new Error('Excess EMI allocation test failed.');
+        }
+
+        // Verify a second partial payment completes the instalment.
+        const remainingPayment = allocateLoanPayment({
+          installment: allocationInstallment,
+          paymentAmountPaise:
+            allocationInstallment.emiPaise - 200000,
+          alreadyPaidInterestPaise: partialPayment.interestPaidPaise,
+          alreadyPaidPrincipalPaise: partialPayment.principalPaidPaise,
+        });
+
+        if (
+          remainingPayment.interestPaidPaise +
+            partialPayment.interestPaidPaise !== allocationInstallment.interestPaise ||
+          remainingPayment.principalPaidPaise +
+            partialPayment.principalPaidPaise !== allocationInstallment.principalPaidPaise
+        ) {
+          throw new Error('Partial payment completion test failed.');
+        }
+
+        console.log('Loan payment allocation tests passed.');
 
         const firstInstallment = reducingSchedule[0];
         const lastInstallment = reducingSchedule[47];
@@ -1178,6 +1984,13 @@ export default function DatabaseTestScreen() {
               `\nTotal Interest: ₹${(flatResult.totalInterestPaise / 100).toFixed(2)}` +
               `\nTotal Payment: ₹${(flatResult.totalPaymentPaise / 100).toFixed(2)}` +
               `\n\nAMORTIZATION SCHEDULE TEST` +
+              `\n\nEMI PAYMENT ALLOCATION TESTS` +
+              `\nPartial payment: Interest ₹${(partialPayment.interestPaidPaise / 100).toFixed(2)}` +
+              `, Principal ₹${(partialPayment.principalPaidPaise / 100).toFixed(2)}` +
+              `\nFull payment: ₹${(fullPayment.interestPaidPaise / 100).toFixed(2)} interest` +
+              `, ₹${(fullPayment.principalPaidPaise / 100).toFixed(2)} principal` +
+              `\nExcess unapplied: ₹${(excessPayment.unappliedPaise / 100).toFixed(2)}` +
+              `\nPartial completion: ${remainingPayment.unappliedPaise === 0 ? 'PASSED' : 'FAILED'}` +
               `\nTotal installments: ${reducingSchedule.length}` +
               `\nTotal principal paid: ₹${(totalPrincipal / 100).toFixed(2)}` +
               `\n\nFirst installment:` +
