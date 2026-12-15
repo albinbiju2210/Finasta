@@ -14,6 +14,10 @@ import {
 } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { generateLoanSchedule } from '@/core/loan-schedule';
+import {
+  listCommitmentPaymentHistory,
+  type CommitmentPaymentHistoryRow,
+} from '@/core/commitment-payment-history';
 
 const COLORS = {
   background: '#F5F2EA',
@@ -55,17 +59,22 @@ export default function CommitmentDetailsScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
 
   const [commitment, setCommitment] = useState<Commitment | null>(null);
+  const [paymentHistory, setPaymentHistory] = useState<CommitmentPaymentHistoryRow[]>([]);
   const [loading, setLoading] = useState(true);
 
   const loadCommitment = useCallback(async () => {
     try {
-      const result = await db.getFirstAsync<Commitment>(
-        `SELECT *
-         FROM financial_commitments
-         WHERE id = ?`,
-        id
-      );
+      const [result, payments] = await Promise.all([
+        db.getFirstAsync<Commitment>(
+          `SELECT *
+           FROM financial_commitments
+           WHERE id = ?`,
+          id
+        ),
+        listCommitmentPaymentHistory(db, id),
+      ]);
       setCommitment(result ?? null);
+      setPaymentHistory(payments);
     } catch (error) {
       console.error('Failed to load commitment details:', error);
     } finally {
@@ -232,6 +241,70 @@ export default function CommitmentDetailsScreen() {
       )}
 
       <View style={styles.detailsCard}>
+        <Text style={styles.sectionTitle}>Payment history</Text>
+        {paymentHistory.length === 0 ? (
+          <Text style={styles.historyEmpty}>No payments recorded yet.</Text>
+        ) : (
+          paymentHistory.map((payment) => (
+            <View key={payment.id} style={styles.scheduleRow}>
+              <View style={styles.detailRow}>
+                <Text style={styles.scheduleTitle}>
+                  {payment.installment_number
+                    ? `Installment ${payment.installment_number}`
+                    : 'Payment'}
+                </Text>
+                <Text style={styles.detailValue}>
+                  {formatAmount(payment.amount_paise)}
+                </Text>
+              </View>
+              <DetailRow label="Paid on" value={payment.paid_at} />
+              {payment.due_date ? (
+                <DetailRow label="Due date" value={payment.due_date} />
+              ) : null}
+              {payment.installment_number ? (
+                <>
+                  <DetailRow
+                    label="Interest paid"
+                    value={formatAmount(payment.interest_paid_paise)}
+                  />
+                  <DetailRow
+                    label="Principal paid"
+                    value={formatAmount(payment.principal_paid_paise)}
+                  />
+                </>
+              ) : null}
+              {payment.unapplied_paise > 0 ? (
+                <>
+                  <DetailRow
+                    label="Unapplied when recorded"
+                    value={formatAmount(payment.unapplied_paise)}
+                  />
+                  {payment.manually_allocated_paise > 0 ? (
+                    <DetailRow
+                      label="Allocated later"
+                      value={formatAmount(payment.manually_allocated_paise)}
+                    />
+                  ) : null}
+                  <DetailRow
+                    label="Still unallocated"
+                    value={formatAmount(
+                      Math.max(
+                        0,
+                        payment.unapplied_paise - payment.manually_allocated_paise
+                      )
+                    )}
+                  />
+                </>
+              ) : null}
+              {payment.notes ? (
+                <DetailRow label="Notes" value={payment.notes} />
+              ) : null}
+            </View>
+          ))
+        )}
+      </View>
+
+      <View style={styles.detailsCard}>
         <Text style={styles.sectionTitle}>Commitment details</Text>
 
         <DetailRow label="Start date" value={commitment.start_date} />
@@ -347,6 +420,9 @@ const styles = StyleSheet.create({
     color: COLORS.green,
     fontSize: 15,
     fontWeight: '800',
+  },
+  historyEmpty: {
+    color: COLORS.muted,
   },
   detailRow: {
     flexDirection: 'row',

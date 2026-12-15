@@ -1,7 +1,13 @@
 
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useState } from 'react';
+import {
+  getAccountBalances,
+  getAvailableBalancePaise,
+} from '@/core/account-balances';
+import { parseRupeesToPaise } from '@/core/money';
+import { renameAccount } from '@/core/account-management';
 import {
     ActivityIndicator,
     Alert,
@@ -21,6 +27,8 @@ type Account = {
   name: string;
   type: AccountType;
   opening_balance_paise: number;
+  current_balance_paise: number | null;
+  archived_at: string | null;
 };
 
 const ACCOUNT_TYPES: AccountType[] = [
@@ -52,6 +60,7 @@ export default function AccountsScreen() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalVisible, setModalVisible] = useState(false);
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
 
   const [name, setName] = useState('');
   const [type, setType] = useState<AccountType>('bank');
@@ -59,11 +68,7 @@ export default function AccountsScreen() {
 
   const loadAccounts = useCallback(async () => {
     try {
-      const rows = await db.getAllAsync<Account>(
-        `SELECT id, name, type, opening_balance_paise
-         FROM accounts
-         ORDER BY created_at DESC`
-      );
+      const rows = await getAccountBalances(db);
 
       setAccounts(rows);
     } catch (error) {
@@ -80,29 +85,42 @@ export default function AccountsScreen() {
     }, [loadAccounts])
   );
 
-  const totalBalance = accounts.reduce(
-    (total, account) => total + account.opening_balance_paise,
-    0
-  );
+  const availableBalancePaise = getAvailableBalancePaise(accounts);
+  const availableAccountCount = accounts.filter(
+    (account) => account.current_balance_paise !== null
+  ).length;
 
-  const addAccount = async () => {
+  const saveAccount = async () => {
     const trimmedName = name.trim();
-    const amount = Number(balance || '0');
 
     if (!trimmedName) {
       Alert.alert('Missing name', 'Please enter an account name.');
       return;
     }
 
-    if (!Number.isFinite(amount) || amount < 0 || amount > 999999999999) {
-      Alert.alert('Invalid balance', 'Enter a valid non-negative balance.');
+    if (editingAccountId) {
+      try {
+        await renameAccount(db, editingAccountId, trimmedName);
+        setEditingAccountId(null);
+        setModalVisible(false);
+        await loadAccounts();
+      } catch (error) {
+        console.error('Failed to rename account:', error);
+        Alert.alert('Error', 'Could not update this account name.');
+      }
       return;
     }
 
-    const amountPaise = Math.round(amount * 100);
+    const amount = Number(balance || '0');
+    const amountPaise = parseRupeesToPaise(balance || '0');
 
-    if (!Number.isSafeInteger(amountPaise)) {
-      Alert.alert('Invalid balance', 'That amount is too large.');
+    if (
+      amountPaise === null ||
+      !Number.isFinite(amount) ||
+      amount < 0 ||
+      amount > 999999999999
+    ) {
+      Alert.alert('Invalid balance', 'Enter a valid non-negative balance.');
       return;
     }
 
@@ -120,6 +138,7 @@ export default function AccountsScreen() {
       setName('');
       setBalance('');
       setType('bank');
+      setEditingAccountId(null);
       setModalVisible(false);
 
       await loadAccounts();
@@ -130,10 +149,22 @@ export default function AccountsScreen() {
   };
 
   const openAddModal = () => {
+    setEditingAccountId(null);
     setName('');
     setBalance('');
     setType('bank');
     setModalVisible(true);
+  };
+
+  const openEditModal = (account: Account) => {
+    setEditingAccountId(account.id);
+    setName(account.name);
+    setModalVisible(true);
+  };
+
+  const closeModal = () => {
+    setModalVisible(false);
+    setEditingAccountId(null);
   };
 
   return (
@@ -151,18 +182,24 @@ export default function AccountsScreen() {
             </Text>
           </View>
 
-          <Pressable style={styles.addButton} onPress={openAddModal}>
-            <Text style={styles.addButtonText}>+ Add</Text>
-          </Pressable>
+          <View style={styles.headerActions}>
+            <Pressable style={styles.transferButton} onPress={() => router.push('/transfers' as import('expo-router').Href)}>
+              <Text style={styles.transferButtonText}>Transfer</Text>
+            </Pressable>
+            <Pressable style={styles.addButton} onPress={openAddModal}>
+              <Text style={styles.addButtonText}>+ Add</Text>
+            </Pressable>
+          </View>
         </View>
 
         <View style={styles.summaryCard}>
-          <Text style={styles.summaryLabel}>Total opening balance</Text>
+          <Text style={styles.summaryLabel}>Available balance</Text>
           <Text style={styles.summaryAmount}>
-            {formatRupees(totalBalance)}
+            {formatRupees(availableBalancePaise)}
           </Text>
           <Text style={styles.summaryFooter}>
-            {accounts.length} {accounts.length === 1 ? 'account' : 'accounts'}
+            Across {availableAccountCount} cash, bank, and wallet{' '}
+            {availableAccountCount === 1 ? 'account' : 'accounts'}. Archived account balances remain included.
           </Text>
         </View>
 
@@ -199,17 +236,41 @@ export default function AccountsScreen() {
                 </Text>
               </View>
 
-              <View style={styles.accountInfo}>
+              <Pressable
+                style={styles.accountInfo}
+                onPress={() => router.push({ pathname: '/accounts/[id]', params: { id: account.id } } as unknown as import('expo-router').Href)}
+                accessibilityRole="button"
+                accessibilityLabel={`View ${account.name} details`}
+              >
                 <Text style={styles.accountName}>{account.name}</Text>
                 <Text style={styles.accountType}>
-                  {account.type.charAt(0).toUpperCase() +
-                    account.type.slice(1)}
+                  {account.archived_at ? 'Archived · ' : ''}
+                  {account.type.charAt(0).toUpperCase() + account.type.slice(1)}
+                </Text>
+              </Pressable>
+
+              <View style={styles.accountBalanceContainer}>
+                <Text style={styles.accountBalanceLabel}>
+                  {account.current_balance_paise === null
+                    ? 'Opening balance'
+                    : 'Current balance'}
+                </Text>
+                <Text style={styles.accountBalance}>
+                  {formatRupees(
+                    account.current_balance_paise ??
+                      account.opening_balance_paise
+                  )}
                 </Text>
               </View>
 
-              <Text style={styles.accountBalance}>
-                {formatRupees(account.opening_balance_paise)}
-              </Text>
+              <Pressable
+                style={styles.editButton}
+                onPress={() => openEditModal(account)}
+                accessibilityRole="button"
+                accessibilityLabel={`Rename ${account.name}`}
+              >
+                <Text style={styles.editButtonText}>Edit</Text>
+              </Pressable>
             </View>
           ))
         )}
@@ -219,13 +280,15 @@ export default function AccountsScreen() {
         visible={modalVisible}
         transparent
         animationType="slide"
-        onRequestClose={() => setModalVisible(false)}
+        onRequestClose={closeModal}
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>New account</Text>
-              <Pressable onPress={() => setModalVisible(false)}>
+              <Text style={styles.modalTitle}>
+                {editingAccountId ? 'Edit account name' : 'New account'}
+              </Text>
+              <Pressable onPress={closeModal}>
                 <Text style={styles.closeButton}>✕</Text>
               </Pressable>
             </View>
@@ -239,6 +302,12 @@ export default function AccountsScreen() {
               style={styles.input}
             />
 
+            {editingAccountId ? (
+              <Text style={styles.editHelper}>
+                Account type and opening balance stay unchanged to preserve existing balances and transaction history.
+              </Text>
+            ) : (
+              <>
             <Text style={styles.inputLabel}>Account type</Text>
             <View style={styles.typeGrid}>
               {ACCOUNT_TYPES.map((item) => (
@@ -272,8 +341,13 @@ export default function AccountsScreen() {
               style={styles.input}
             />
 
-            <Pressable style={styles.saveButton} onPress={addAccount}>
-              <Text style={styles.saveButtonText}>Save account</Text>
+              </>
+            )}
+
+            <Pressable style={styles.saveButton} onPress={saveAccount}>
+              <Text style={styles.saveButtonText}>
+                {editingAccountId ? 'Save name' : 'Save account'}
+              </Text>
             </Pressable>
           </View>
         </View>
@@ -300,6 +374,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 28,
   },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  transferButton: { borderWidth: 1, borderColor: COLORS.green, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 14 },
+  transferButtonText: { color: COLORS.green, fontWeight: '700', fontSize: 14 },
   brand: {
     color: COLORS.green,
     fontSize: 12,
@@ -403,6 +480,31 @@ const styles = StyleSheet.create({
     color: COLORS.navy,
     fontSize: 15,
     fontWeight: '700',
+  },
+  accountBalanceContainer: {
+    alignItems: 'flex-end',
+    marginLeft: 10,
+  },
+  editButton: {
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    marginLeft: 8,
+  },
+  editButtonText: {
+    color: COLORS.green,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  editHelper: {
+    color: COLORS.secondary,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: 16,
+  },
+  accountBalanceLabel: {
+    color: COLORS.secondary,
+    fontSize: 10,
+    marginBottom: 4,
   },
   emptyCard: {
     backgroundColor: COLORS.card,

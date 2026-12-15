@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
+import { setCommitmentActive } from '@/core/commitment-management';
 import {
   StyleSheet,
   Text,
@@ -33,6 +34,7 @@ export default function CommitmentsScreen() {
     next_due_date: string | null;
     remaining_installments: number | null;
     configuration_json: string;
+    is_active: number;
   };
 
   const [commitments, setCommitments] = useState<Commitment[]>([]);
@@ -65,10 +67,10 @@ export default function CommitmentsScreen() {
           frequency,
           next_due_date,
           remaining_installments,
-          configuration_json
+          configuration_json,
+          is_active
         FROM financial_commitments
-        WHERE is_active = 1
-        ORDER BY next_due_date ASC`
+        ORDER BY is_active DESC, next_due_date ASC`
       );
 
       setCommitments(rows);
@@ -84,6 +86,52 @@ export default function CommitmentsScreen() {
       loadCommitments();
     }, [loadCommitments])
   );
+
+  const changeCommitmentStatus = (item: Commitment) => {
+    const nextActive = item.is_active !== 1;
+
+    const performChange = async () => {
+      try {
+        await setCommitmentActive(db, item.id, nextActive);
+        await loadCommitments();
+      } catch (error) {
+        console.error('Failed to update commitment status:', error);
+        const message = nextActive
+          ? 'Could not reactivate this commitment.'
+          : 'Could not deactivate this commitment.';
+
+        if (Platform.OS === 'web') {
+          window.alert(message);
+        } else {
+          Alert.alert('Error', message);
+        }
+      }
+    };
+
+    if (nextActive) {
+      void performChange();
+      return;
+    }
+
+    const confirmationMessage =
+      'This removes the commitment from the active list. Existing payments and loan details will remain stored. Any outstanding loan balance is unchanged. Continue?';
+
+    if (Platform.OS === 'web') {
+      if (window.confirm(confirmationMessage)) {
+        void performChange();
+      }
+      return;
+    }
+
+    Alert.alert('Deactivate commitment?', confirmationMessage, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Deactivate',
+        style: 'destructive',
+        onPress: () => void performChange(),
+      },
+    ]);
+  };
 
   const saveCommitment = async () => {
     const amountValue = Number(amount);
@@ -454,6 +502,10 @@ export default function CommitmentsScreen() {
                     {item.commitment_type.replace('_', ' ').toUpperCase()}
                   </Text>
 
+                  <Text style={styles.emptyDescription}>
+                    Status: {item.is_active === 1 ? 'Active' : 'Inactive'}
+                  </Text>
+
                   <Text style={styles.amount}>
                     ₹{(item.amount_paise / 100).toLocaleString('en-IN', {
                       minimumFractionDigits: 2,
@@ -491,7 +543,7 @@ export default function CommitmentsScreen() {
                     </Text>
                   </Pressable>
 
-                  {isLoan && (
+                  {isLoan && item.is_active === 1 && (
                     <Pressable
                       style={styles.paymentButton}
                       onPress={() =>
@@ -503,6 +555,15 @@ export default function CommitmentsScreen() {
                       </Text>
                     </Pressable>
                   )}
+
+                  <Pressable
+                    style={styles.statusButton}
+                    onPress={() => changeCommitmentStatus(item)}
+                  >
+                    <Text style={styles.statusButtonText}>
+                      {item.is_active === 1 ? 'Deactivate' : 'Reactivate'}
+                    </Text>
+                  </Pressable>
                 </View>
               </View>
             );
@@ -626,6 +687,7 @@ const styles = StyleSheet.create({
   },
   cardActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     marginTop: 8,
   },
@@ -649,6 +711,17 @@ const styles = StyleSheet.create({
   },
   paymentButtonText: {
     color: COLORS.white,
+    fontWeight: '800',
+  },
+  statusButton: {
+    flex: 1,
+    padding: 13,
+    borderRadius: 10,
+    alignItems: 'center',
+    backgroundColor: '#F0F2EF',
+  },
+  statusButtonText: {
+    color: COLORS.navy,
     fontWeight: '800',
   },
   emptyTitle: {

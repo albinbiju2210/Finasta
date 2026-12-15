@@ -23,6 +23,7 @@ type PaymentRow = {
 };
 
 type ExistingAllocation = {
+  installment_number: number;
   interest_paid_paise: number;
   principal_paid_paise: number;
 };
@@ -182,45 +183,84 @@ export async function allocateUnappliedPayment(
            interest_paid_paise,
            principal_paid_paise
          FROM commitment_payments
-         WHERE commitment_id = ?
-           AND installment_number = ?`,
-        payment.commitment_id,
-        input.installmentNumber
+         WHERE commitment_id = ?`,
+        payment.commitment_id
       );
 
     const existingAllocations =
       await database.getAllAsync<ExistingAllocation>(
         `SELECT
+           a.installment_number,
            a.interest_paid_paise,
            a.principal_paid_paise
          FROM commitment_payment_allocations a
          INNER JOIN commitment_payments p
            ON p.id = a.payment_id
-         WHERE p.commitment_id = ?
-           AND a.installment_number = ?`,
-        payment.commitment_id,
-        input.installmentNumber
+         WHERE p.commitment_id = ?`,
+        payment.commitment_id
       );
 
+    const paidByInstallment = new Map<
+      number,
+      { interestPaidPaise: number; principalPaidPaise: number }
+    >();
+
+    const addPaidAmount = (
+      installmentNumber: number,
+      interestPaidPaise: number,
+      principalPaidPaise: number
+    ) => {
+      const current = paidByInstallment.get(installmentNumber) ?? {
+        interestPaidPaise: 0,
+        principalPaidPaise: 0,
+      };
+
+      current.interestPaidPaise += interestPaidPaise;
+      current.principalPaidPaise += principalPaidPaise;
+      paidByInstallment.set(installmentNumber, current);
+    };
+
+    for (const existingPayment of existingPayments) {
+      if (existingPayment.installment_number === null) continue;
+      addPaidAmount(
+        existingPayment.installment_number,
+        existingPayment.interest_paid_paise,
+        existingPayment.principal_paid_paise
+      );
+    }
+
+    for (const existingAllocation of existingAllocations) {
+      addPaidAmount(
+        existingAllocation.installment_number,
+        existingAllocation.interest_paid_paise,
+        existingAllocation.principal_paid_paise
+      );
+    }
+
+    const firstUnpaidInstallment = schedule.find((row) => {
+      const paid = paidByInstallment.get(row.installment);
+      return (
+        (paid?.interestPaidPaise ?? 0) < row.interestPaise ||
+        (paid?.principalPaidPaise ?? 0) < row.principalPaidPaise
+      );
+    });
+
+    if (!firstUnpaidInstallment) {
+      throw new Error('All loan instalments are already paid.');
+    }
+
+    if (input.installmentNumber !== firstUnpaidInstallment.installment) {
+      throw new Error(
+        `Allocate to instalment ${firstUnpaidInstallment.installment} before a later instalment.`
+      );
+    }
+
+    const existingInstallmentPayment =
+      paidByInstallment.get(input.installmentNumber);
     const interestAlreadyPaid =
-      existingPayments.reduce(
-        (sum, row) => sum + row.interest_paid_paise,
-        0
-      ) +
-      existingAllocations.reduce(
-        (sum, row) => sum + row.interest_paid_paise,
-        0
-      );
-
+      existingInstallmentPayment?.interestPaidPaise ?? 0;
     const principalAlreadyPaid =
-      existingPayments.reduce(
-        (sum, row) => sum + row.principal_paid_paise,
-        0
-      ) +
-      existingAllocations.reduce(
-        (sum, row) => sum + row.principal_paid_paise,
-        0
-      );
+      existingInstallmentPayment?.principalPaidPaise ?? 0;
 
     const interestRemaining = Math.max(
       0,

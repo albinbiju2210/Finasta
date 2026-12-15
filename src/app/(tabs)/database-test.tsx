@@ -12,6 +12,17 @@ import { allocateLoanPayment } from '@/core/loan-payment';
 import { recordCommitmentPayment } from '@/core/commitment-payments';
 import { allocateUnappliedPayment } from '@/core/commitment-payment-allocations';
 
+type TemporaryTable =
+  | 'accounts'
+  | 'transactions'
+  | 'financial_commitments'
+  | 'commitment_payments'
+  | 'commitment_payment_allocations'
+  | 'budgets'
+  | 'budget_allocations'
+  | 'budget_periods'
+  | 'budget_period_allocations';
+
 export default function DatabaseTestScreen() {
   const db = useSQLiteContext();
   const [result, setResult] = useState('Testing database...');
@@ -20,7 +31,103 @@ export default function DatabaseTestScreen() {
     let active = true;
 
     async function testDatabase() {
-      const testId = `test_${Date.now()}`;
+      const testRunId = `${Date.now()}_${Math.random()
+        .toString(36)
+        .slice(2)}`;
+      const testId = `test_${testRunId}_account`;
+      const testLoanId = `test_${testRunId}_loan`;
+      const cleanupRegistry = new Map<TemporaryTable, Set<string>>();
+      const cleanupOrder: TemporaryTable[] = [
+        'commitment_payment_allocations',
+        'commitment_payments',
+        'budget_period_allocations',
+        'budget_periods',
+        'budget_allocations',
+        'financial_commitments',
+        'transactions',
+        'budgets',
+        'accounts',
+      ];
+      let testFailure: string | null = null;
+      let successResult: string | null = null;
+      const cleanupFailures: string[] = [];
+
+      const registerTemporaryRecord = (
+        table: TemporaryTable,
+        id: string
+      ) => {
+        let ids = cleanupRegistry.get(table);
+        if (!ids) {
+          ids = new Set<string>();
+          cleanupRegistry.set(table, ids);
+        }
+        ids.add(id);
+      };
+
+      const assertTemporaryIdUnused = async (
+        table: TemporaryTable,
+        id: string
+      ) => {
+        const existing = await db.getFirstAsync<{ id: string }>(
+          `SELECT id FROM ${table} WHERE id = ?`,
+          id
+        );
+
+        if (existing || cleanupRegistry.get(table)?.has(id)) {
+          throw new Error(
+            `Temporary ID collision for ${table}: ${id}. No record was changed.`
+          );
+        }
+      };
+
+      const insertTemporaryRecord = async (
+        table: TemporaryTable,
+        id: string,
+        sql: string,
+        ...parameters: (string | number | null)[]
+      ) => {
+        await assertTemporaryIdUnused(table, id);
+        await db.runAsync(sql, ...parameters);
+        registerTemporaryRecord(table, id);
+      };
+
+      const collisionCheckedDatabase = new Proxy(db, {
+        get(target, property) {
+          if (property === 'runAsync') {
+            return async (
+              sql: string,
+              ...parameters: (string | number | null)[]
+            ) => {
+              const insertMatch = /^\s*INSERT\s+INTO\s+([a-z_]+)/i.exec(sql);
+              const table = insertMatch?.[1] as TemporaryTable | undefined;
+              const temporaryTables: TemporaryTable[] = [
+                'accounts',
+                'transactions',
+                'financial_commitments',
+                'commitment_payments',
+                'commitment_payment_allocations',
+                'budgets',
+                'budget_allocations',
+                'budget_periods',
+                'budget_period_allocations',
+              ];
+
+              if (
+                table &&
+                temporaryTables.includes(table) &&
+                typeof parameters[0] === 'string'
+              ) {
+                await assertTemporaryIdUnused(table, parameters[0]);
+              }
+
+              return target.runAsync(sql, ...parameters);
+            };
+          }
+
+          const value = Reflect.get(target, property, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
 
       try {
         // Check that the default categories were created.
@@ -95,14 +202,16 @@ export default function DatabaseTestScreen() {
         }
 
         // Verify that negative historical budget limits are rejected.
-        const negativeLimitTestId = `negative_limit_${Date.now()}`;
+        const negativeLimitTestId = `negative_limit_${testRunId}`;
         const negativeBudgetId = `${negativeLimitTestId}_budget`;
         const negativePeriodId = `${negativeLimitTestId}_period`;
         const negativeAllocationId = `${negativeLimitTestId}_allocation`;
 
         try {
           // Create a valid temporary budget.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budgets',
+            negativeBudgetId,
             `INSERT INTO budgets
               (id, name, period_type, start_date)
              VALUES (?, ?, ?, ?)`,
@@ -113,7 +222,9 @@ export default function DatabaseTestScreen() {
           );
 
           // Create a valid budget period.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budget_periods',
+            negativePeriodId,
             `INSERT INTO budget_periods
               (id, budget_id, period_start, period_end)
              VALUES (?, ?, ?, ?)`,
@@ -127,7 +238,9 @@ export default function DatabaseTestScreen() {
 
           try {
             console.log('TEST: About to insert negative historical limit');
-            await db.runAsync(
+            await insertTemporaryRecord(
+              'budget_period_allocations',
+              negativeAllocationId,
               `INSERT INTO budget_period_allocations
                 (id, budget_period_id, allocation_name_snapshot, limit_paise)
                VALUES (?, ?, ?, ?)`,
@@ -163,25 +276,11 @@ export default function DatabaseTestScreen() {
             'Integrity test passed: negative historical budget limit INSERT rejected.'
           );
         } finally {
-          console.log('TEST: Starting cleanup');
-          await db.runAsync(
-            'DELETE FROM budget_period_allocations WHERE id = ?',
-            negativeAllocationId
-          );
-
-          await db.runAsync(
-            'DELETE FROM budget_periods WHERE id = ?',
-            negativePeriodId
-          );
-
-          await db.runAsync(
-            'DELETE FROM budgets WHERE id = ?',
-            negativeBudgetId
-          );
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Verify that one transaction cannot be linked to two commitment payments.
-        const integrityId = `integrity_${Date.now()}`;
+        const integrityId = `integrity_${testRunId}`;
         const accountId = `${integrityId}_account`;
         const transactionId = `${integrityId}_transaction`;
         const commitmentOneId = `${integrityId}_commitment1`;
@@ -191,7 +290,9 @@ export default function DatabaseTestScreen() {
 
         try {
           // Create a temporary account for the test transaction.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'accounts',
+            accountId,
             `INSERT INTO accounts (id, name, type, opening_balance_paise)
              VALUES (?, ?, ?, ?)`,
             accountId,
@@ -201,7 +302,9 @@ export default function DatabaseTestScreen() {
           );
 
           // Create an expense transaction.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'transactions',
+            transactionId,
             `INSERT INTO transactions
               (id, account_id, type, amount_paise, description, occurred_at)
              VALUES (?, ?, ?, ?, ?, ?)`,
@@ -218,7 +321,9 @@ export default function DatabaseTestScreen() {
             [commitmentOneId, 'Integrity Commitment One'],
             [commitmentTwoId, 'Integrity Commitment Two'],
           ]) {
-            await db.runAsync(
+            await insertTemporaryRecord(
+              'financial_commitments',
+              id,
               `INSERT INTO financial_commitments
                 (id, name, commitment_type, amount_paise, frequency, start_date)
                VALUES (?, ?, ?, ?, ?, ?)`,
@@ -232,7 +337,9 @@ export default function DatabaseTestScreen() {
           }
 
           // Link the transaction to the first commitment.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'commitment_payments',
+            `${integrityId}_payment1`,
             `INSERT INTO commitment_payments
               (id, commitment_id, transaction_id, amount_paise, paid_at)
              VALUES (?, ?, ?, ?, ?)`,
@@ -245,7 +352,9 @@ export default function DatabaseTestScreen() {
 
           // Attempt to link the same transaction to the second commitment.
           try {
-            await db.runAsync(
+            await insertTemporaryRecord(
+              'commitment_payments',
+              `${integrityId}_payment2`,
               `INSERT INTO commitment_payments
                 (id, commitment_id, transaction_id, amount_paise, paid_at)
                VALUES (?, ?, ?, ?, ?)`,
@@ -267,29 +376,11 @@ export default function DatabaseTestScreen() {
 
           console.log('Integrity test passed: duplicate transaction link rejected.');
         } finally {
-          // Clean up all temporary test records.
-          await db.runAsync(
-            'DELETE FROM commitment_payments WHERE commitment_id IN (?, ?)',
-            commitmentOneId,
-            commitmentTwoId
-          );
-          await db.runAsync(
-            'DELETE FROM transactions WHERE id = ?',
-            transactionId
-          );
-          await db.runAsync(
-            'DELETE FROM financial_commitments WHERE id IN (?, ?)',
-            commitmentOneId,
-            commitmentTwoId
-          );
-          await db.runAsync(
-            'DELETE FROM accounts WHERE id = ?',
-            accountId
-          );
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Verify that commitment payment amount must match its expense transaction.
-        const mismatchId = `mismatch_${Date.now()}`;
+        const mismatchId = `mismatch_${testRunId}`;
         const mismatchAccountId = `${mismatchId}_account`;
         const mismatchTransactionId = `${mismatchId}_transaction`;
         const mismatchCommitmentId = `${mismatchId}_commitment`;
@@ -298,7 +389,9 @@ export default function DatabaseTestScreen() {
 
         try {
           // Create a temporary account.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'accounts',
+            mismatchAccountId,
             `INSERT INTO accounts (id, name, type, opening_balance_paise)
              VALUES (?, ?, ?, ?)`,
             mismatchAccountId,
@@ -308,7 +401,9 @@ export default function DatabaseTestScreen() {
           );
 
           // Create an expense transaction for ₹50.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'transactions',
+            mismatchTransactionId,
             `INSERT INTO transactions
               (id, account_id, type, amount_paise, description, occurred_at)
              VALUES (?, ?, ?, ?, ?, ?)`,
@@ -321,7 +416,9 @@ export default function DatabaseTestScreen() {
           );
 
           // Create a commitment.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'financial_commitments',
+            mismatchCommitmentId,
             `INSERT INTO financial_commitments
               (id, name, commitment_type, amount_paise, frequency, start_date)
              VALUES (?, ?, ?, ?, ?, ?)`,
@@ -335,7 +432,9 @@ export default function DatabaseTestScreen() {
 
           // Try linking the ₹50 transaction to a ₹40 payment.
           try {
-            await db.runAsync(
+            await insertTemporaryRecord(
+              'commitment_payments',
+              `${mismatchId}_payment`,
               `INSERT INTO commitment_payments
                 (id, commitment_id, transaction_id, amount_paise, paid_at)
                VALUES (?, ?, ?, ?, ?)`,
@@ -359,27 +458,11 @@ export default function DatabaseTestScreen() {
             'Integrity test passed: mismatched commitment payment rejected.'
           );
         } finally {
-          // Remove temporary test records.
-          await db.runAsync(
-            'DELETE FROM commitment_payments WHERE commitment_id = ?',
-            mismatchCommitmentId
-          );
-          await db.runAsync(
-            'DELETE FROM transactions WHERE id = ?',
-            mismatchTransactionId
-          );
-          await db.runAsync(
-            'DELETE FROM financial_commitments WHERE id = ?',
-            mismatchCommitmentId
-          );
-          await db.runAsync(
-            'DELETE FROM accounts WHERE id = ?',
-            mismatchAccountId
-          );
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Verify linked commitment transactions cannot be changed to income.
-        const linkedUpdateId = `linked_update_${Date.now()}`;
+        const linkedUpdateId = `linked_update_${testRunId}`;
         const linkedAccountId = `${linkedUpdateId}_account`;
         const linkedTransactionId = `${linkedUpdateId}_transaction`;
         const linkedCommitmentId = `${linkedUpdateId}_commitment`;
@@ -388,7 +471,9 @@ export default function DatabaseTestScreen() {
         let linkedIncomeUpdateRejected = false;
 
         try {
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'accounts',
+            linkedAccountId,
             `INSERT INTO accounts (id, name, type, opening_balance_paise)
              VALUES (?, ?, ?, ?)`,
             linkedAccountId,
@@ -397,7 +482,9 @@ export default function DatabaseTestScreen() {
             0
           );
 
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'transactions',
+            linkedTransactionId,
             `INSERT INTO transactions
               (id, account_id, type, amount_paise, description, occurred_at)
              VALUES (?, ?, ?, ?, ?, ?)`,
@@ -409,7 +496,9 @@ export default function DatabaseTestScreen() {
             new Date().toISOString()
           );
 
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'financial_commitments',
+            linkedCommitmentId,
             `INSERT INTO financial_commitments
               (id, name, commitment_type, amount_paise, frequency, start_date)
              VALUES (?, ?, ?, ?, ?, ?)`,
@@ -421,7 +510,9 @@ export default function DatabaseTestScreen() {
             '2026-12-08'
           );
 
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'commitment_payments',
+            linkedPaymentId,
             `INSERT INTO commitment_payments
               (id, commitment_id, transaction_id, amount_paise, paid_at)
              VALUES (?, ?, ?, ?, ?)`,
@@ -477,29 +568,11 @@ export default function DatabaseTestScreen() {
             'Integrity test passed: linked commitment transaction amount cannot change.'
           );
         } finally {
-          await db.runAsync(
-            'DELETE FROM commitment_payments WHERE id = ?',
-            linkedPaymentId
-          );
-
-          await db.runAsync(
-            'DELETE FROM transactions WHERE id = ?',
-            linkedTransactionId
-          );
-
-          await db.runAsync(
-            'DELETE FROM financial_commitments WHERE id = ?',
-            linkedCommitmentId
-          );
-
-          await db.runAsync(
-            'DELETE FROM accounts WHERE id = ?',
-            linkedAccountId
-          );
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Verify that a budget allocation cannot use a parent from another budget.
-        const parentTestId = `parent_${Date.now()}`;
+        const parentTestId = `parent_${testRunId}`;
         const budgetOneId = `${parentTestId}_budget1`;
         const budgetTwoId = `${parentTestId}_budget2`;
         const parentAllocationId = `${parentTestId}_parent`;
@@ -513,7 +586,9 @@ export default function DatabaseTestScreen() {
             [budgetOneId, 'Parent Test Budget One'],
             [budgetTwoId, 'Parent Test Budget Two'],
           ]) {
-            await db.runAsync(
+            await insertTemporaryRecord(
+              'budgets',
+              id,
               `INSERT INTO budgets
                 (id, name, period_type, start_date)
                VALUES (?, ?, ?, ?)`,
@@ -525,7 +600,9 @@ export default function DatabaseTestScreen() {
           }
 
           // Create a parent allocation in Budget One.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budget_allocations',
+            parentAllocationId,
             `INSERT INTO budget_allocations
               (id, budget_id, name, allocation_type, limit_paise)
              VALUES (?, ?, ?, ?, ?)`,
@@ -538,7 +615,9 @@ export default function DatabaseTestScreen() {
 
           // Try to create a child in Budget Two using Budget One's parent.
           try {
-            await db.runAsync(
+            await insertTemporaryRecord(
+              'budget_allocations',
+              childAllocationId,
               `INSERT INTO budget_allocations
                 (id, budget_id, name, allocation_type, limit_paise, parent_allocation_id)
                VALUES (?, ?, ?, ?, ?, ?)`,
@@ -563,22 +642,11 @@ export default function DatabaseTestScreen() {
             'Integrity test passed: cross-budget parent allocation rejected.'
           );
         } finally {
-          // Clean up temporary allocations and budgets.
-          await db.runAsync(
-            'DELETE FROM budget_allocations WHERE id IN (?, ?)',
-            parentAllocationId,
-            childAllocationId
-          );
-
-          await db.runAsync(
-            'DELETE FROM budgets WHERE id IN (?, ?)',
-            budgetOneId,
-            budgetTwoId
-          );
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Verify that an allocation cannot be its own parent.
-        const selfTestId = `self_parent_${Date.now()}`;
+        const selfTestId = `self_parent_${testRunId}`;
         const selfBudgetId = `${selfTestId}_budget`;
         const selfAllocationId = `${selfTestId}_allocation`;
 
@@ -586,7 +654,9 @@ export default function DatabaseTestScreen() {
 
         try {
           // Create a temporary budget.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budgets',
+            selfBudgetId,
             `INSERT INTO budgets
               (id, name, period_type, start_date)
              VALUES (?, ?, ?, ?)`,
@@ -597,7 +667,9 @@ export default function DatabaseTestScreen() {
           );
 
           // Create a valid allocation.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budget_allocations',
+            selfAllocationId,
             `INSERT INTO budget_allocations
               (id, budget_id, name, allocation_type, limit_paise)
              VALUES (?, ?, ?, ?, ?)`,
@@ -631,19 +703,11 @@ export default function DatabaseTestScreen() {
             'Integrity test passed: self-parent allocation rejected.'
           );
         } finally {
-          await db.runAsync(
-            'DELETE FROM budget_allocations WHERE id = ?',
-            selfAllocationId
-          );
-
-          await db.runAsync(
-            'DELETE FROM budgets WHERE id = ?',
-            selfBudgetId
-          );
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Verify that UPDATE cannot assign a parent from another budget.
-        const updateTestId = `update_parent_${Date.now()}`;
+        const updateTestId = `update_parent_${testRunId}`;
         const updateBudgetOneId = `${updateTestId}_budget1`;
         const updateBudgetTwoId = `${updateTestId}_budget2`;
         const updateAllocationOneId = `${updateTestId}_allocation1`;
@@ -657,7 +721,9 @@ export default function DatabaseTestScreen() {
             [updateBudgetOneId, 'Update Test Budget One'],
             [updateBudgetTwoId, 'Update Test Budget Two'],
           ]) {
-            await db.runAsync(
+            await insertTemporaryRecord(
+              'budgets',
+              id,
               `INSERT INTO budgets
                 (id, name, period_type, start_date)
                VALUES (?, ?, ?, ?)`,
@@ -669,7 +735,9 @@ export default function DatabaseTestScreen() {
           }
 
           // Create one allocation in each budget.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budget_allocations',
+            updateAllocationOneId,
             `INSERT INTO budget_allocations
               (id, budget_id, name, allocation_type, limit_paise)
              VALUES (?, ?, ?, ?, ?)`,
@@ -680,7 +748,9 @@ export default function DatabaseTestScreen() {
             10000
           );
 
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budget_allocations',
+            updateAllocationTwoId,
             `INSERT INTO budget_allocations
               (id, budget_id, name, allocation_type, limit_paise)
              VALUES (?, ?, ?, ?, ?)`,
@@ -714,21 +784,11 @@ export default function DatabaseTestScreen() {
             'Integrity test passed: cross-budget parent update rejected.'
           );
         } finally {
-          await db.runAsync(
-            'DELETE FROM budget_allocations WHERE id IN (?, ?)',
-            updateAllocationOneId,
-            updateAllocationTwoId
-          );
-
-          await db.runAsync(
-            'DELETE FROM budgets WHERE id IN (?, ?)',
-            updateBudgetOneId,
-            updateBudgetTwoId
-          );
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Verify that historical budget limits cannot be updated to negative values.
-        const historyTestId = `history_limit_${Date.now()}`;
+        const historyTestId = `history_limit_${testRunId}`;
         const historyBudgetId = `${historyTestId}_budget`;
         const historyPeriodId = `${historyTestId}_period`;
         const historyAllocationId = `${historyTestId}_allocation`;
@@ -737,7 +797,9 @@ export default function DatabaseTestScreen() {
 
         try {
           // Create a temporary budget.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budgets',
+            historyBudgetId,
             `INSERT INTO budgets
               (id, name, period_type, start_date)
              VALUES (?, ?, ?, ?)`,
@@ -748,7 +810,9 @@ export default function DatabaseTestScreen() {
           );
 
           // Create a budget period.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budget_periods',
+            historyPeriodId,
             `INSERT INTO budget_periods
               (id, budget_id, period_start, period_end)
              VALUES (?, ?, ?, ?)`,
@@ -759,7 +823,9 @@ export default function DatabaseTestScreen() {
           );
 
           // Create a valid historical allocation.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budget_period_allocations',
+            historyAllocationId,
             `INSERT INTO budget_period_allocations
               (id, budget_period_id, allocation_name_snapshot, limit_paise)
              VALUES (?, ?, ?, ?)`,
@@ -792,30 +858,19 @@ export default function DatabaseTestScreen() {
             'Integrity test passed: negative historical limit update rejected.'
           );
         } finally {
-          await db.runAsync(
-            'DELETE FROM budget_period_allocations WHERE id = ?',
-            historyAllocationId
-          );
-
-          await db.runAsync(
-            'DELETE FROM budget_periods WHERE id = ?',
-            historyPeriodId
-          );
-
-          await db.runAsync(
-            'DELETE FROM budgets WHERE id = ?',
-            historyBudgetId
-          );
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Verify that an allocation cannot become its own parent during UPDATE.
-        const selfUpdateId = `self_update_${Date.now()}`;
+        const selfUpdateId = `self_update_${testRunId}`;
         const selfUpdateBudgetId = `${selfUpdateId}_budget`;
 
         let selfParentUpdateRejected = false;
 
         try {
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budgets',
+            selfUpdateBudgetId,
             `INSERT INTO budgets (id, name, period_type, start_date)
              VALUES (?, ?, ?, ?)`,
             selfUpdateBudgetId,
@@ -824,7 +879,9 @@ export default function DatabaseTestScreen() {
             '2026-12-08'
           );
 
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budget_allocations',
+            selfUpdateId,
             `INSERT INTO budget_allocations
               (id, budget_id, name, allocation_type, limit_paise)
              VALUES (?, ?, ?, ?, ?)`,
@@ -857,20 +914,19 @@ export default function DatabaseTestScreen() {
             'Integrity test passed: self-parent allocation update rejected.'
           );
         } finally {
-          await db.runAsync(
-            'DELETE FROM budgets WHERE id = ?',
-            selfUpdateBudgetId
-          );
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Verify that allocation limits cannot be updated to negative values.
-        const allocationUpdateId = `allocation_update_${Date.now()}`;
+        const allocationUpdateId = `allocation_update_${testRunId}`;
         const allocationBudgetId = `${allocationUpdateId}_budget`;
 
         let negativeAllocationUpdateRejected = false;
 
         try {
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budgets',
+            allocationBudgetId,
             `INSERT INTO budgets (id, name, period_type, start_date)
              VALUES (?, ?, ?, ?)`,
             allocationBudgetId,
@@ -879,7 +935,9 @@ export default function DatabaseTestScreen() {
             '2026-12-08'
           );
 
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budget_allocations',
+            allocationUpdateId,
             `INSERT INTO budget_allocations
               (id, budget_id, name, allocation_type, limit_paise)
              VALUES (?, ?, ?, ?, ?)`,
@@ -912,20 +970,19 @@ export default function DatabaseTestScreen() {
             'Integrity test passed: negative allocation limit update rejected.'
           );
         } finally {
-          await db.runAsync(
-            'DELETE FROM budgets WHERE id = ?',
-            allocationBudgetId
-          );
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Verify that deleting a parent allocation deletes its child.
-        const cascadeTestId = `cascade_${Date.now()}`;
+        const cascadeTestId = `cascade_${testRunId}`;
         const cascadeBudgetId = `${cascadeTestId}_budget`;
         const cascadeParentId = `${cascadeTestId}_parent`;
         const cascadeChildId = `${cascadeTestId}_child`;
 
         try {
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budgets',
+            cascadeBudgetId,
             `INSERT INTO budgets (id, name, period_type, start_date)
              VALUES (?, ?, ?, ?)`,
             cascadeBudgetId,
@@ -934,7 +991,9 @@ export default function DatabaseTestScreen() {
             '2026-12-08'
           );
 
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budget_allocations',
+            cascadeParentId,
             `INSERT INTO budget_allocations
               (id, budget_id, name, allocation_type, limit_paise)
              VALUES (?, ?, ?, ?, ?)`,
@@ -945,7 +1004,9 @@ export default function DatabaseTestScreen() {
             10000
           );
 
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budget_allocations',
+            cascadeChildId,
             `INSERT INTO budget_allocations
               (id, budget_id, parent_allocation_id, name,
                allocation_type, limit_paise)
@@ -976,18 +1037,17 @@ export default function DatabaseTestScreen() {
             'Integrity test passed: parent deletion cascaded to child allocation.'
           );
         } finally {
-          await db.runAsync(
-            'DELETE FROM budgets WHERE id = ?',
-            cascadeBudgetId
-          );
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Verify that deleting a budget deletes its allocations.
-        const budgetCascadeId = `budget_cascade_${Date.now()}`;
+        const budgetCascadeId = `budget_cascade_${testRunId}`;
         const budgetCascadeAllocationId = `${budgetCascadeId}_allocation`;
 
         try {
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budgets',
+            budgetCascadeId,
             `INSERT INTO budgets (id, name, period_type, start_date)
              VALUES (?, ?, ?, ?)`,
             budgetCascadeId,
@@ -996,7 +1056,9 @@ export default function DatabaseTestScreen() {
             '2026-12-08'
           );
 
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'budget_allocations',
+            budgetCascadeAllocationId,
             `INSERT INTO budget_allocations
               (id, budget_id, name, allocation_type, limit_paise)
              VALUES (?, ?, ?, ?, ?)`,
@@ -1025,10 +1087,7 @@ export default function DatabaseTestScreen() {
             'Integrity test passed: budget deletion cascaded to allocations.'
           );
         } finally {
-          await db.runAsync(
-            'DELETE FROM budgets WHERE id = ?',
-            budgetCascadeId
-          );
+          // Run-level cleanup owns registered temporary records.
         }
 
         const commitmentSchema = await db.getAllAsync<{
@@ -1073,7 +1132,9 @@ export default function DatabaseTestScreen() {
         }
 
         // Insert a temporary account.
-        await db.runAsync(
+        await insertTemporaryRecord(
+          'accounts',
+          testId,
           `INSERT INTO accounts
             (id, name, type, opening_balance_paise)
            VALUES (?, ?, ?, ?)`,
@@ -1083,7 +1144,35 @@ export default function DatabaseTestScreen() {
           12345
         );
 
-        // Verify saved loan configuration.
+        // Create and verify an isolated loan fixture for payment tests.
+        const testLoanConfiguration = {
+          loan: {
+            principalPaise: 15000000,
+            outstandingPrincipalPaise: 15000000,
+            annualInterestRate: 10,
+            tenureMonths: 48,
+            interestMethod: 'reducing' as const,
+          },
+        };
+
+        await insertTemporaryRecord(
+          'financial_commitments',
+          testLoanId,
+          `INSERT INTO financial_commitments
+            (id, name, commitment_type, amount_paise, frequency,
+             start_date, next_due_date, total_installments,
+             remaining_installments, configuration_json)
+           VALUES (?, ?, 'emi', ?, 'monthly', ?, ?, ?, ?, ?)`,
+          testLoanId,
+          `Temporary test loan ${testRunId}`,
+          380439,
+          '2026-12-08',
+          '2027-01-31',
+          48,
+          48,
+          JSON.stringify(testLoanConfiguration)
+        );
+
         const loanRecord = await db.getFirstAsync<{
           id: string;
           name: string;
@@ -1100,51 +1189,18 @@ export default function DatabaseTestScreen() {
             remaining_installments,
             configuration_json
           FROM financial_commitments
-          WHERE name = ?
-          ORDER BY created_at DESC
-          LIMIT 1`,
-          'test bike loan'
+          WHERE id = ?`,
+          testLoanId
         );
 
-        console.log('LOAN VERIFICATION:', loanRecord);
-
-        // Read-only diagnostic: inspect actual payments for Test Bike Loan.
-        if (loanRecord) {
-          const paymentLedger = await db.getAllAsync<{
-            installment_number: number | null;
-            amount_paise: number;
-            interest_paid_paise: number | null;
-            principal_paid_paise: number | null;
-            unapplied_paise: number | null;
-            transaction_id: string | null;
-          }>(
-            `SELECT
-               installment_number,
-               amount_paise,
-               interest_paid_paise,
-               principal_paid_paise,
-               unapplied_paise,
-               transaction_id
-             FROM commitment_payments
-             WHERE commitment_id = ?
-             ORDER BY created_at`,
-            loanRecord.id
-          );
-
-          console.log('TEST BIKE LOAN PAYMENT LEDGER:', paymentLedger);
-        }
+        console.log('TEMPORARY LOAN VERIFICATION:', loanRecord);
 
         // Integration test: record a partial EMI payment safely.
         if (!loanRecord) {
-          throw new Error('Test Bike Loan not found.');
+          throw new Error('Temporary test loan was not created.');
         }
 
-        const testAccount = await db.getFirstAsync<{ id: string }>(
-          `SELECT id FROM accounts
-           WHERE name = ? COLLATE NOCASE
-           LIMIT 1`,
-          'test'
-        );
+        const testAccount = { id: testId };
 
         const billsCategory = await db.getFirstAsync<{ id: string }>(
           `SELECT id FROM categories
@@ -1154,22 +1210,21 @@ export default function DatabaseTestScreen() {
         );
 
         if (!testAccount || !billsCategory) {
-          throw new Error('Test account or Bills category not found.');
+          throw new Error('Bills expense category not found.');
         }
 
         const sourceLoan = await db.getFirstAsync<{
           configuration_json: string;
-          frequency: string;
           start_date: string;
         }>(
-          `SELECT configuration_json, frequency, start_date
+          `SELECT configuration_json, start_date
            FROM financial_commitments
            WHERE id = ?`,
-          loanRecord.id
+          testLoanId
         );
 
         if (!sourceLoan) {
-          throw new Error('Could not load the source loan.');
+          throw new Error('Could not load the temporary source loan.');
         }
 
         const testLoanConfig = JSON.parse(sourceLoan.configuration_json);
@@ -1184,15 +1239,13 @@ export default function DatabaseTestScreen() {
 
         const freshTestLoanConfig = JSON.stringify(testLoanConfig);
 
-        const serviceTestId = `payment_service_test_${Date.now()}`;
+        const serviceTestId = `payment_service_test_${testRunId}`;
         const serviceTestName = `SERVICE TEST ${serviceTestId}`;
-        let serviceTestTransactionId: string | undefined;
-        let serviceTestSecondTransactionId: string | undefined;
-        let serviceTestThirdTransactionId: string | undefined;
-
         try {
           // Create an isolated copy of the test loan.
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'financial_commitments',
+            serviceTestId,
             `INSERT INTO financial_commitments
               (id, name, commitment_type, amount_paise,
                frequency, start_date, next_due_date,
@@ -1211,7 +1264,7 @@ export default function DatabaseTestScreen() {
           );
 
           // Record a partial payment of ₹2,000.
-          const paymentResult = await recordCommitmentPayment(db, {
+          const paymentResult = await recordCommitmentPayment(collisionCheckedDatabase, {
             commitmentId: serviceTestId,
             accountId: testAccount.id,
             categoryId: billsCategory.id,
@@ -1220,7 +1273,11 @@ export default function DatabaseTestScreen() {
             notes: 'Temporary payment-service integration test',
           });
 
-          serviceTestTransactionId = paymentResult.transactionId;
+          registerTemporaryRecord('transactions', paymentResult.transactionId);
+          registerTemporaryRecord(
+            'commitment_payments',
+            paymentResult.paymentId
+          );
 
           // Verify the allocation.
           if (
@@ -1295,7 +1352,7 @@ export default function DatabaseTestScreen() {
           }
 
           // Complete the first instalment with a second partial payment.
-          const secondPaymentResult = await recordCommitmentPayment(db, {
+          const secondPaymentResult = await recordCommitmentPayment(collisionCheckedDatabase, {
             commitmentId: serviceTestId,
             accountId: testAccount.id,
             categoryId: billsCategory.id,
@@ -1304,7 +1361,14 @@ export default function DatabaseTestScreen() {
             notes: 'Temporary second partial-payment integration test',
           });
 
-          serviceTestSecondTransactionId = secondPaymentResult.transactionId;
+          registerTemporaryRecord(
+            'transactions',
+            secondPaymentResult.transactionId
+          );
+          registerTemporaryRecord(
+            'commitment_payments',
+            secondPaymentResult.paymentId
+          );
 
           if (
             secondPaymentResult.installmentNumber !== 1 ||
@@ -1340,7 +1404,7 @@ export default function DatabaseTestScreen() {
           );
 
           // Verify that a manually supplied monthly due date overrides auto-advancement.
-          const overridePaymentResult = await recordCommitmentPayment(db, {
+          const overridePaymentResult = await recordCommitmentPayment(collisionCheckedDatabase, {
             commitmentId: serviceTestId,
             accountId: testAccount.id,
             categoryId: billsCategory.id,
@@ -1350,7 +1414,14 @@ export default function DatabaseTestScreen() {
             notes: 'Temporary monthly due-date override test',
           });
 
-          serviceTestThirdTransactionId = overridePaymentResult.transactionId;
+          registerTemporaryRecord(
+            'transactions',
+            overridePaymentResult.transactionId
+          );
+          registerTemporaryRecord(
+            'commitment_payments',
+            overridePaymentResult.paymentId
+          );
 
           const overriddenDueDate = await db.getFirstAsync<{
             next_due_date: string | null;
@@ -1382,47 +1453,12 @@ export default function DatabaseTestScreen() {
 
           console.log('PAYMENT SERVICE TEST PASSED:', paymentResult);
         } finally {
-          // Remove linked payment first, then its transaction.
-          await db.runAsync(
-            'DELETE FROM commitment_payments WHERE commitment_id = ?',
-            serviceTestId
-          );
-
-          if (serviceTestTransactionId) {
-            await db.runAsync(
-              'DELETE FROM transactions WHERE id = ?',
-              serviceTestTransactionId
-            );
-          }
-
-          if (serviceTestSecondTransactionId) {
-            await db.runAsync(
-              'DELETE FROM transactions WHERE id = ?',
-              serviceTestSecondTransactionId
-            );
-          }
-
-          if (serviceTestThirdTransactionId) {
-            await db.runAsync(
-              'DELETE FROM transactions WHERE id = ?',
-              serviceTestThirdTransactionId
-            );
-          }
-
-          await db.runAsync(
-            'DELETE FROM financial_commitments WHERE id = ?',
-            serviceTestId
-          );
-
-          console.log('Payment-service temporary records cleaned up.');
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Integration test: manually allocate an unapplied EMI payment.
-        const manualAllocationTestId = `manual_allocation_test_${Date.now()}`;
+        const manualAllocationTestId = `manual_allocation_test_${testRunId}`;
         const manualAllocationTestName = `MANUAL ALLOCATION TEST ${manualAllocationTestId}`;
-        let manualAllocationTransactionId: string | undefined;
-        let followUpTransactionId: string | undefined;
-
         try {
           // Create an isolated EMI commitment with a fresh outstanding balance.
           const manualAllocationConfig = JSON.parse(
@@ -1432,7 +1468,9 @@ export default function DatabaseTestScreen() {
           manualAllocationConfig.loan.outstandingPrincipalPaise =
             manualAllocationConfig.loan.principalPaise;
 
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'financial_commitments',
+            manualAllocationTestId,
             `INSERT INTO financial_commitments
               (id, name, commitment_type, amount_paise,
                frequency, start_date, next_due_date,
@@ -1450,7 +1488,7 @@ export default function DatabaseTestScreen() {
           );
 
           // Record ₹7,608.78. This covers two full instalments.
-          const originalPayment = await recordCommitmentPayment(db, {
+          const originalPayment = await recordCommitmentPayment(collisionCheckedDatabase, {
             commitmentId: manualAllocationTestId,
             accountId: testAccount.id,
             categoryId: billsCategory.id,
@@ -1459,7 +1497,14 @@ export default function DatabaseTestScreen() {
             notes: 'Manual allocation integration test',
           });
 
-          manualAllocationTransactionId = originalPayment.transactionId;
+          registerTemporaryRecord(
+            'transactions',
+            originalPayment.transactionId
+          );
+          registerTemporaryRecord(
+            'commitment_payments',
+            originalPayment.paymentId
+          );
 
           if (
             originalPayment.installmentNumber !== 1 ||
@@ -1472,12 +1517,35 @@ export default function DatabaseTestScreen() {
 
           // Allocate only ₹1,000 first.
           const firstAllocationAmount = 100000;
+          let laterInstallmentRejected = false;
 
-          const firstAllocation = await allocateUnappliedPayment(db, {
+          try {
+            await allocateUnappliedPayment(collisionCheckedDatabase, {
+              paymentId: originalPayment.paymentId,
+              installmentNumber: 3,
+              amountPaise: 1,
+            });
+          } catch (error) {
+            laterInstallmentRejected = String(error).includes(
+              'Allocate to instalment 2 before a later instalment.'
+            );
+          }
+
+          if (!laterInstallmentRejected) {
+            throw new Error(
+              'Manual allocation allowed skipping an unpaid instalment.'
+            );
+          }
+
+          const firstAllocation = await allocateUnappliedPayment(collisionCheckedDatabase, {
             paymentId: originalPayment.paymentId,
             installmentNumber: 2,
             amountPaise: firstAllocationAmount,
           });
+          registerTemporaryRecord(
+            'commitment_payment_allocations',
+            firstAllocation.allocationId
+          );
 
           const expectedRemaining =
             originalPayment.unappliedPaise - firstAllocationAmount;
@@ -1490,11 +1558,15 @@ export default function DatabaseTestScreen() {
           }
 
           // Allocate the remaining balance to the same instalment.
-          const secondAllocation = await allocateUnappliedPayment(db, {
+          const secondAllocation = await allocateUnappliedPayment(collisionCheckedDatabase, {
             paymentId: originalPayment.paymentId,
             installmentNumber: 2,
             amountPaise: expectedRemaining,
           });
+          registerTemporaryRecord(
+            'commitment_payment_allocations',
+            secondAllocation.allocationId
+          );
 
           if (
             secondAllocation.amountPaise !== expectedRemaining ||
@@ -1507,7 +1579,7 @@ export default function DatabaseTestScreen() {
           let overAllocationRejected = false;
 
           try {
-            await allocateUnappliedPayment(db, {
+            await allocateUnappliedPayment(collisionCheckedDatabase, {
               paymentId: originalPayment.paymentId,
               installmentNumber: 2,
               amountPaise: 1,
@@ -1525,11 +1597,12 @@ export default function DatabaseTestScreen() {
             secondAllocationPaise: secondAllocation.amountPaise,
             remainingUnappliedPaise:
               secondAllocation.remainingUnappliedPaise,
+            laterInstallmentRejected,
             overAllocationRejected,
           });
 
           // Verify the next payment skips the manually completed instalment.
-          const followUpPayment = await recordCommitmentPayment(db, {
+          const followUpPayment = await recordCommitmentPayment(collisionCheckedDatabase, {
             commitmentId: manualAllocationTestId,
             accountId: testAccount.id,
             categoryId: billsCategory.id,
@@ -1538,7 +1611,14 @@ export default function DatabaseTestScreen() {
             notes: 'Next instalment regression test',
           });
 
-          followUpTransactionId = followUpPayment.transactionId;
+          registerTemporaryRecord(
+            'transactions',
+            followUpPayment.transactionId
+          );
+          registerTemporaryRecord(
+            'commitment_payments',
+            followUpPayment.paymentId
+          );
 
           if (followUpPayment.installmentNumber !== 3) {
             throw new Error(
@@ -1551,41 +1631,16 @@ export default function DatabaseTestScreen() {
             nextPaymentInstallment: followUpPayment.installmentNumber,
           });
         } finally {
-          // Remove temporary records without touching the real test loan.
-          await db.runAsync(
-            'DELETE FROM commitment_payments WHERE commitment_id = ?',
-            manualAllocationTestId
-          );
-
-          if (manualAllocationTransactionId) {
-            await db.runAsync(
-              'DELETE FROM transactions WHERE id = ?',
-              manualAllocationTransactionId
-            );
-          }
-
-          if (followUpTransactionId) {
-            await db.runAsync(
-              'DELETE FROM transactions WHERE id = ?',
-              followUpTransactionId
-            );
-          }
-
-          await db.runAsync(
-            'DELETE FROM financial_commitments WHERE id = ?',
-            manualAllocationTestId
-          );
-
-          console.log('Manual allocation test records cleaned up.');
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Integration test: custom commitment requires a manual next due date.
-        const customTestId = `custom_payment_test_${Date.now()}`;
+        const customTestId = `custom_payment_test_${testRunId}`;
         const customTestName = `CUSTOM TEST ${customTestId}`;
-        let customTestTransactionIds: string[] = [];
-
         try {
-          await db.runAsync(
+          await insertTemporaryRecord(
+            'financial_commitments',
+            customTestId,
             `INSERT INTO financial_commitments
               (id, name, commitment_type, amount_paise,
                frequency, start_date, next_due_date,
@@ -1604,7 +1659,7 @@ export default function DatabaseTestScreen() {
           );
 
           // Complete the first instalment using two payments.
-          const firstCustomPayment = await recordCommitmentPayment(db, {
+          const firstCustomPayment = await recordCommitmentPayment(collisionCheckedDatabase, {
             commitmentId: customTestId,
             accountId: testAccount.id,
             categoryId: billsCategory.id,
@@ -1612,12 +1667,19 @@ export default function DatabaseTestScreen() {
             paidAt: new Date().toISOString(),
           });
 
-          customTestTransactionIds.push(firstCustomPayment.transactionId);
+          registerTemporaryRecord(
+            'transactions',
+            firstCustomPayment.transactionId
+          );
+          registerTemporaryRecord(
+            'commitment_payments',
+            firstCustomPayment.paymentId
+          );
 
           let missingDateRejected = false;
 
           try {
-            await recordCommitmentPayment(db, {
+            await recordCommitmentPayment(collisionCheckedDatabase, {
               commitmentId: customTestId,
               accountId: testAccount.id,
               categoryId: billsCategory.id,
@@ -1655,7 +1717,7 @@ export default function DatabaseTestScreen() {
           console.log('CUSTOM DUE-DATE REQUIRED TEST PASSED.');
 
           // Retry with a manually supplied next due date.
-          const completedCustomPayment = await recordCommitmentPayment(db, {
+          const completedCustomPayment = await recordCommitmentPayment(collisionCheckedDatabase, {
             commitmentId: customTestId,
             accountId: testAccount.id,
             categoryId: billsCategory.id,
@@ -1664,7 +1726,14 @@ export default function DatabaseTestScreen() {
             nextDueDate: '2027-02-20',
           });
 
-          customTestTransactionIds.push(completedCustomPayment.transactionId);
+          registerTemporaryRecord(
+            'transactions',
+            completedCustomPayment.transactionId
+          );
+          registerTemporaryRecord(
+            'commitment_payments',
+            completedCustomPayment.paymentId
+          );
 
           const customDueDate = await db.getFirstAsync<{
             next_due_date: string | null;
@@ -1686,24 +1755,7 @@ export default function DatabaseTestScreen() {
             customDueDate.next_due_date
           );
         } finally {
-          await db.runAsync(
-            'DELETE FROM commitment_payments WHERE commitment_id = ?',
-            customTestId
-          );
-
-          for (const transactionId of customTestTransactionIds) {
-            await db.runAsync(
-              'DELETE FROM transactions WHERE id = ?',
-              transactionId
-            );
-          }
-
-          await db.runAsync(
-            'DELETE FROM financial_commitments WHERE id = ?',
-            customTestId
-          );
-
-          console.log('Custom payment test records cleaned up.');
+          // Run-level cleanup owns registered temporary records.
         }
 
         // Integration tests: weekly, quarterly and yearly due-date advancement.
@@ -1727,13 +1779,13 @@ export default function DatabaseTestScreen() {
 
         for (const test of frequencyTests) {
           const frequencyTestId =
-            `${test.frequency}_payment_test_${Date.now()}`;
+            `${test.frequency}_payment_test_${testRunId}`;
           const frequencyTestName = `FREQUENCY TEST ${frequencyTestId}`;
 
-          let frequencyTestTransactionId: string | undefined;
-
           try {
-            await db.runAsync(
+            await insertTemporaryRecord(
+              'financial_commitments',
+              frequencyTestId,
               `INSERT INTO financial_commitments
                 (id, name, commitment_type, amount_paise,
                  frequency, start_date, next_due_date,
@@ -1751,7 +1803,7 @@ export default function DatabaseTestScreen() {
               sourceLoan.configuration_json
             );
 
-            const paymentResult = await recordCommitmentPayment(db, {
+            const paymentResult = await recordCommitmentPayment(collisionCheckedDatabase, {
               commitmentId: frequencyTestId,
               accountId: testAccount.id,
               categoryId: billsCategory.id,
@@ -1760,7 +1812,14 @@ export default function DatabaseTestScreen() {
               notes: `Temporary ${test.frequency} advancement test`,
             });
 
-            frequencyTestTransactionId = paymentResult.transactionId;
+            registerTemporaryRecord(
+              'transactions',
+              paymentResult.transactionId
+            );
+            registerTemporaryRecord(
+              'commitment_payments',
+              paymentResult.paymentId
+            );
 
             const savedDate = await db.getFirstAsync<{
               next_due_date: string | null;
@@ -1782,56 +1841,8 @@ export default function DatabaseTestScreen() {
               savedDate.next_due_date
             );
           } finally {
-            await db.runAsync(
-              'DELETE FROM commitment_payments WHERE commitment_id = ?',
-              frequencyTestId
-            );
-
-            if (frequencyTestTransactionId) {
-              await db.runAsync(
-                'DELETE FROM transactions WHERE id = ?',
-                frequencyTestTransactionId
-              );
-            }
-
-            await db.runAsync(
-              'DELETE FROM financial_commitments WHERE id = ?',
-              frequencyTestId
-            );
+            // Run-level cleanup owns registered temporary records.
           }
-        }
-
-        // One-time correction for the test loan's displayed EMI.
-        if (
-          loanRecord?.name.toLowerCase() === 'test bike loan' &&
-          loanRecord.amount_paise === 435600
-        ) {
-          const configuration = JSON.parse(
-            loanRecord.configuration_json
-          );
-
-          if (
-            configuration.loan?.principalPaise !== 15000000 ||
-            configuration.loan?.annualInterestRate !== 10 ||
-            configuration.loan?.tenureMonths !== 48 ||
-            configuration.loan?.interestMethod !== 'reducing'
-          ) {
-            throw new Error(
-              'Test loan configuration does not match. EMI was not changed.'
-            );
-          }
-
-          await db.runAsync(
-            `UPDATE financial_commitments
-             SET amount_paise = ?,
-                 updated_at = CURRENT_TIMESTAMP
-             WHERE id = ? AND amount_paise = ?`,
-            380439,
-            loanRecord.id,
-            435600
-          );
-
-          console.log('Test Bike Loan EMI corrected to ₹3,804.39.');
         }
 
         // Test reducing-balance calculation.
@@ -1959,9 +1970,8 @@ export default function DatabaseTestScreen() {
           throw new Error('Could not read the inserted account.');
         }
 
-        if (active) {
-          setResult(
-            `SUCCESS!\n\nCategories: ${categories?.count ?? 0}` +
+        successResult =
+          `SUCCESS!\n\nCategories: ${categories?.count ?? 0}` +
               `\nInserted account: ${account.name}` +
               `\nBalance: ₹${(account.opening_balance_paise / 100).toFixed(2)}` +
               `\n\nBudget tables created: ${budgetTables.length}/15` +
@@ -2012,25 +2022,49 @@ export default function DatabaseTestScreen() {
               `\n\nFinal installment:` +
               `\nEMI: ₹${(flatLastInstallment.emiPaise / 100).toFixed(2)}` +
               `\nClosing principal: ₹${(flatLastInstallment.closingPrincipalPaise / 100).toFixed(2)}` +
-              '\n\nTemporary test record verified.'
-          );
-        }
+            '\n\nTemporary test record verified.';
       } catch (error) {
-        if (active) {
-          setResult(
-            `DATABASE TEST FAILED\n\n${String(error)}`
-          );
-        }
+        testFailure = String(error);
       } finally {
-        // Remove the temporary test account.
-        try {
-          await db.runAsync(
-            'DELETE FROM accounts WHERE id = ?',
-            testId
-          );
-        } catch {
-          // Preserve the original test error.
+        for (const table of cleanupOrder) {
+          const ids = cleanupRegistry.get(table);
+          if (!ids) continue;
+
+          for (const id of ids) {
+            try {
+              await db.runAsync(
+                `DELETE FROM ${table} WHERE id = ?`,
+                id
+              );
+            } catch (error) {
+              cleanupFailures.push(
+                `${table} ${id}: ${String(error)}`
+              );
+            }
+          }
         }
+      }
+
+      if (testFailure) {
+        console.error('DATABASE TEST FAILED:', testFailure);
+      }
+
+      if (cleanupFailures.length > 0) {
+        console.error('DATABASE TEST CLEANUP FAILED:', cleanupFailures);
+      }
+
+      if (active && (testFailure || cleanupFailures.length > 0)) {
+        const failures = [
+          'DATABASE TEST FAILED',
+          testFailure ? `Test failure:\n${testFailure}` : '',
+          cleanupFailures.length > 0
+            ? `Cleanup failures:\n${cleanupFailures.join('\n')}`
+            : '',
+        ].filter(Boolean);
+
+        setResult(failures.join('\n\n'));
+      } else if (active && successResult) {
+        setResult(successResult);
       }
     }
 

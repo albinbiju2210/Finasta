@@ -15,6 +15,7 @@ import {
   useRouter,
 } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
+import { getActiveAccounts } from '@/core/account-management';
 import { recordCommitmentPayment } from '@/core/commitment-payments';
 
 const COLORS = {
@@ -95,11 +96,7 @@ export default function RecordPaymentScreen() {
              WHERE id = ?`,
             id
           ),
-          db.getAllAsync<Account>(
-            `SELECT id, name, type
-             FROM accounts
-             ORDER BY created_at DESC`
-          ),
+          getActiveAccounts(db),
           db.getAllAsync<Category>(
             `SELECT id, name
              FROM categories

@@ -21,6 +21,10 @@ export default function RootLayout() {
         <AnimatedSplashOverlay />
         <Stack screenOptions={{ headerShown: false }}>
           <Stack.Screen name="(tabs)" />
+          <Stack.Screen name="income" />
+          <Stack.Screen name="transfers" />
+          <Stack.Screen name="accounts/[id]" />
+          <Stack.Screen name="transfer-details/[id]" />
           <Stack.Screen name="commitments/[id]" />
         </Stack>
       </ThemeProvider>

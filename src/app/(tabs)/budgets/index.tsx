@@ -9,6 +9,8 @@ import {
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
+import { parseRupeesToPaise } from '@/core/money';
+import { createBudget as createBudgetWorkflow } from '@/core/budget-workflows';
 
 type PeriodType =
   | 'daily'
@@ -24,6 +26,7 @@ type Budget = {
   period_type: string;
   start_date: string;
   total_limit_paise: number;
+  is_active: number;
 };
 
 const COLORS = {
@@ -45,41 +48,11 @@ const periods: PeriodType[] = [
   'custom',
 ];
 
-function makeId() {
-  return `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
 function formatDate(date: Date) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
-}
-
-function getPeriodEnd(start: Date, period: PeriodType) {
-  const end = new Date(start);
-
-  switch (period) {
-    case 'daily':
-      break;
-    case 'weekly':
-      end.setDate(end.getDate() + 6);
-      break;
-    case 'monthly':
-      end.setMonth(end.getMonth() + 1, 0);
-      break;
-    case 'quarterly':
-      end.setMonth(end.getMonth() + 3, 0);
-      break;
-    case 'yearly':
-      end.setFullYear(end.getFullYear() + 1);
-      end.setDate(end.getDate() - 1);
-      break;
-    case 'custom':
-      return null;
-  }
-
-  return end;
 }
 
 function formatMoney(paise: number) {
@@ -102,6 +75,8 @@ export default function BudgetsScreen() {
   const [period, setPeriod] = useState<PeriodType>('monthly');
   const [startDate, setStartDate] = useState(formatDate(new Date()));
   const [customEndDate, setCustomEndDate] = useState('');
+  const [customRecurring, setCustomRecurring] = useState(false);
+  const [rolloverMode, setRolloverMode] = useState<'none' | 'surplus' | 'deficit' | 'both'>('none');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
 
@@ -113,14 +88,14 @@ export default function BudgetsScreen() {
           b.name,
           b.period_type,
           b.start_date,
+          b.is_active,
           COALESCE(SUM(a.limit_paise), 0) AS total_limit_paise
         FROM budgets b
         LEFT JOIN budget_allocations a
           ON a.budget_id = b.id
           AND a.parent_allocation_id IS NULL
-        WHERE b.is_active = 1
         GROUP BY b.id
-        ORDER BY b.created_at DESC
+        ORDER BY b.is_active DESC, b.created_at DESC
       `);
 
       setBudgets(rows);
@@ -142,16 +117,19 @@ export default function BudgetsScreen() {
     setMessage('');
 
     const trimmedName = name.trim();
-    const rupees = Number(amount);
-    const amountPaise = Math.round(rupees * 100);
+    const amountPaise = parseRupeesToPaise(amount);
 
     if (!trimmedName) {
       setMessage('Please enter a budget name.');
       return;
     }
 
-    if (!amount || !Number.isFinite(rupees) || amountPaise <= 0) {
-      setMessage('Enter a valid budget amount greater than zero.');
+    if (
+      amount.trim() === '' ||
+      amountPaise === null ||
+      amountPaise < 0
+    ) {
+      setMessage('Enter a valid non-negative budget amount.');
       return;
     }
 
@@ -170,8 +148,6 @@ export default function BudgetsScreen() {
       return;
     }
 
-    let periodEnd = getPeriodEnd(start, period);
-
     if (period === 'custom') {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(customEndDate)) {
         setMessage('Enter a valid custom end date.');
@@ -189,70 +165,19 @@ export default function BudgetsScreen() {
         return;
       }
 
-      periodEnd = customEnd;
     }
-
-    if (!periodEnd) {
-      setMessage('Unable to calculate the budget period.');
-      return;
-    }
-
-    const endDate = formatDate(periodEnd);
-    const budgetId = makeId();
-    const allocationId = makeId();
-    const budgetPeriodId = makeId();
-    const snapshotId = makeId();
 
     setSaving(true);
 
     try {
-      await db.withTransactionAsync(async () => {
-        await db.runAsync(
-          `INSERT INTO budgets (
-            id, name, period_type, start_date, end_date,
-            is_recurring, rollover_mode, is_active
-          ) VALUES (?, ?, ?, ?, ?, ?, 'none', 1)`,
-          budgetId,
-          trimmedName,
-          period,
-          startDate,
-          endDate,
-          period === 'custom' ? 0 : 1
-        );
-
-        await db.runAsync(
-          `INSERT INTO budget_allocations (
-            id, budget_id, parent_allocation_id, category_id,
-            name, allocation_type, limit_paise
-          ) VALUES (?, ?, NULL, NULL, ?, 'overall', ?)`,
-          allocationId,
-          budgetId,
-          'Overall budget',
-          amountPaise
-        );
-
-        await db.runAsync(
-          `INSERT INTO budget_periods (
-            id, budget_id, period_start, period_end, status
-          ) VALUES (?, ?, ?, ?, 'active')`,
-          budgetPeriodId,
-          budgetId,
-          startDate,
-          endDate
-        );
-
-        await db.runAsync(
-          `INSERT INTO budget_period_allocations (
-            id, budget_period_id, allocation_id,
-            allocation_name_snapshot, category_id_snapshot,
-            limit_paise, rollover_in_paise
-          ) VALUES (?, ?, ?, ?, NULL, ?, 0)`,
-          snapshotId,
-          budgetPeriodId,
-          allocationId,
-          'Overall budget',
-          amountPaise
-        );
+      await createBudgetWorkflow(db, {
+        name: trimmedName,
+        periodType: period,
+        startDate,
+        customEndDate: period === 'custom' ? customEndDate : undefined,
+        totalLimitPaise: amountPaise,
+        rolloverMode,
+        isRecurring: period === 'custom' ? customRecurring : true,
       });
 
       setName('');
@@ -260,6 +185,8 @@ export default function BudgetsScreen() {
       setPeriod('monthly');
       setStartDate(formatDate(new Date()));
       setCustomEndDate('');
+      setCustomRecurring(false);
+      setRolloverMode('none');
       setShowForm(false);
       setMessage('Budget created successfully.');
 
@@ -272,7 +199,8 @@ export default function BudgetsScreen() {
     }
   }
 
-  const totalBudget = budgets.reduce(
+  const activeBudgets = budgets.filter((budget) => budget.is_active === 1);
+  const totalBudget = activeBudgets.reduce(
     (sum, budget) => sum + budget.total_limit_paise,
     0
   );
@@ -297,7 +225,7 @@ export default function BudgetsScreen() {
           {formatMoney(totalBudget)}
         </Text>
         <Text style={styles.summaryFooter}>
-          {budgets.length} active {budgets.length === 1 ? 'budget' : 'budgets'}
+          {activeBudgets.length} active · {budgets.length - activeBudgets.length} archived
         </Text>
       </View>
 
@@ -378,8 +306,20 @@ export default function BudgetsScreen() {
                 placeholder="2026-12-31"
                 autoCapitalize="none"
               />
+              <Pressable style={styles.periodOption} onPress={() => setCustomRecurring(!customRecurring)}>
+                <Text style={styles.periodText}>{customRecurring ? '✓ Repeats at this duration' : '○ One-time period'}</Text>
+              </Pressable>
             </>
           )}
+
+          <Text style={styles.label}>Rollover</Text>
+          <View style={styles.periodGrid}>
+            {(['none', 'surplus', 'deficit', 'both'] as const).map((mode) => (
+              <Pressable key={mode} onPress={() => setRolloverMode(mode)} style={[styles.periodOption, rolloverMode === mode && styles.periodSelected]}>
+                <Text style={[styles.periodText, rolloverMode === mode && styles.periodTextSelected]}>{mode}</Text>
+              </Pressable>
+            ))}
+          </View>
 
           {!!message && (
             <Text style={styles.message}>{message}</Text>
@@ -430,9 +370,7 @@ export default function BudgetsScreen() {
           >
             <View style={styles.budgetHeader}>
               <Text style={styles.budgetName}>{budget.name}</Text>
-              <Text style={styles.periodBadge}>
-                {budget.period_type.toUpperCase()}
-              </Text>
+              <Text style={styles.periodBadge}>{budget.is_active ? budget.period_type.toUpperCase() : 'ARCHIVED'}</Text>
             </View>
             <Text style={styles.budgetAmount}>
               {formatMoney(budget.total_limit_paise)}

@@ -202,12 +202,12 @@ export async function recordCommitmentPayment(
     }
 
     const account = await database.getFirstAsync<{ id: string }>(
-      'SELECT id FROM accounts WHERE id = ?',
+      'SELECT id FROM accounts WHERE id = ? AND archived_at IS NULL',
       accountId
     );
 
     if (!account) {
-      throw new Error('Selected account was not found.');
+      throw new Error('Selected account was not found or is archived.');
     }
 
     const category =

@@ -2,6 +2,9 @@
 import { useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useState } from 'react';
+import { updateTransaction } from '@/core/transaction-service';
+import { getActiveAccounts } from '@/core/account-management';
+import { parseRupeesToPaise } from '@/core/money';
 import {
     ActivityIndicator,
     Alert,
@@ -37,7 +40,9 @@ type Transaction = {
   description: string;
   category_name: string | null;
   account_name: string;
+  account_archived_at: string | null;
   occurred_at: string;
+  is_commitment_payment: number;
 };
 
 const GREEN = '#236B4C';
@@ -76,19 +81,25 @@ export default function TransactionsScreen() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingLinkedPayment, setEditingLinkedPayment] = useState(false);
   const [message, setMessage] = useState('');
 
   const filteredCategories = categories.filter(
     (category) => category.type === type
   );
+  const archivedCurrentAccount = editingId
+    ? transactions.find((transaction) =>
+        transaction.id === editingId &&
+        transaction.account_id === selectedAccount &&
+        transaction.account_archived_at !== null
+      )
+    : undefined;
 
   const loadData = useCallback(async () => {
     try {
       const [accountRows, categoryRows, transactionRows] =
         await Promise.all([
-          db.getAllAsync<Account>(
-            `SELECT id, name, type FROM accounts ORDER BY created_at DESC`
-          ),
+          getActiveAccounts(db),
           db.getAllAsync<Category>(
             `SELECT id, name, type FROM categories ORDER BY name ASC`
           ),
@@ -102,7 +113,13 @@ export default function TransactionsScreen() {
               t.description,
               t.occurred_at,
               c.name AS category_name,
-              a.name AS account_name
+              a.name AS account_name,
+              a.archived_at AS account_archived_at,
+              EXISTS (
+                SELECT 1
+                FROM commitment_payments cp
+                WHERE cp.transaction_id = t.id
+              ) AS is_commitment_payment
              FROM transactions t
              LEFT JOIN categories c ON c.id = t.category_id
              INNER JOIN accounts a ON a.id = t.account_id
@@ -118,6 +135,12 @@ export default function TransactionsScreen() {
       setSelectedAccount((current) =>
         accountRows.some((account) => account.id === current)
           ? current
+          : transactionRows.some((transaction) =>
+              transaction.id === editingId &&
+              transaction.account_id === current &&
+              transaction.account_archived_at !== null
+            )
+            ? current
           : accountRows[0]?.id ?? ''
       );
 
@@ -134,7 +157,7 @@ export default function TransactionsScreen() {
     } finally {
       setLoading(false);
     }
-  }, [db, type]);
+  }, [db, editingId, type]);
 
   useFocusEffect(
     useCallback(() => {
@@ -152,6 +175,7 @@ export default function TransactionsScreen() {
 
   const editTransaction = (transaction: Transaction) => {
     setEditingId(transaction.id);
+    setEditingLinkedPayment(transaction.is_commitment_payment === 1);
     setType(transaction.type);
     setAmount((transaction.amount_paise / 100).toFixed(2));
     setDescription(transaction.description);
@@ -162,6 +186,13 @@ export default function TransactionsScreen() {
   };
 
   const deleteTransaction = (transaction: Transaction) => {
+    if (transaction.is_commitment_payment === 1) {
+      setMessage(
+        'This transaction is linked to a commitment payment and cannot be deleted here.'
+      );
+      return;
+    }
+
     const performDelete = async () => {
       try {
         await db.runAsync(
@@ -171,6 +202,7 @@ export default function TransactionsScreen() {
 
         if (editingId === transaction.id) {
           setEditingId(null);
+          setEditingLinkedPayment(false);
           setAmount('');
           setDescription('');
           setDate(localDate());
@@ -210,15 +242,14 @@ export default function TransactionsScreen() {
 
   const saveTransaction = async () => {
     const numericAmount = Number(amount);
-    const amountPaise = Math.round(numericAmount * 100);
+    const amountPaise = parseRupeesToPaise(amount);
 
-    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+    if (
+      amountPaise === null ||
+      !Number.isFinite(numericAmount) ||
+      numericAmount <= 0
+    ) {
       setMessage('Enter a valid amount greater than zero.');
-      return;
-    }
-
-    if (!Number.isSafeInteger(amountPaise)) {
-      setMessage('The amount is too large.');
       return;
     }
 
@@ -264,24 +295,15 @@ export default function TransactionsScreen() {
       const occurredAt = `${date}T12:00:00`;
 
       if (editingId) {
-        await db.runAsync(
-          `UPDATE transactions
-           SET account_id = ?,
-               category_id = ?,
-               type = ?,
-               amount_paise = ?,
-               description = ?,
-               occurred_at = ?,
-               updated_at = CURRENT_TIMESTAMP
-           WHERE id = ?`,
-          selectedAccount,
-          selectedCategory,
+        await updateTransaction(db, {
+          transactionId: editingId,
+          accountId: selectedAccount,
+          categoryId: selectedCategory,
           type,
           amountPaise,
-          transactionDescription,
+          description: transactionDescription,
           occurredAt,
-          editingId
-        );
+        });
 
         setMessage('Transaction updated successfully.');
       } else {
@@ -307,6 +329,7 @@ export default function TransactionsScreen() {
       }
 
       setEditingId(null);
+      setEditingLinkedPayment(false);
       setAmount('');
       setDescription('');
       setDate(localDate());
@@ -342,9 +365,11 @@ export default function TransactionsScreen() {
           <View style={styles.toggle}>
             <Pressable
               onPress={() => changeType('income')}
+              disabled={editingLinkedPayment}
               style={[
                 styles.toggleButton,
                 type === 'income' && styles.incomeSelected,
+                editingLinkedPayment && styles.disabledButton,
               ]}
             >
               <Text
@@ -359,9 +384,11 @@ export default function TransactionsScreen() {
 
             <Pressable
               onPress={() => changeType('expense')}
+              disabled={editingLinkedPayment}
               style={[
                 styles.toggleButton,
                 type === 'expense' && styles.expenseSelected,
+                editingLinkedPayment && styles.disabledButton,
               ]}
             >
               <Text
@@ -385,9 +412,16 @@ export default function TransactionsScreen() {
               placeholder="0.00"
               placeholderTextColor="#A0AAA4"
               keyboardType="decimal-pad"
+              editable={!editingLinkedPayment}
               style={styles.amountInput}
             />
           </View>
+          {editingLinkedPayment ? (
+            <Text style={styles.helper}>
+              The amount and expense type are controlled by this linked
+              commitment payment.
+            </Text>
+          ) : null}
 
           <Text style={styles.label}>Category</Text>
 
@@ -425,12 +459,19 @@ export default function TransactionsScreen() {
 
           <Text style={styles.label}>Account</Text>
 
-          {accounts.length === 0 ? (
+          {accounts.length === 0 && !archivedCurrentAccount ? (
             <Text style={styles.helper}>
-              No accounts found. Create an account first.
+              No active accounts found. Create or unarchive an account first.
             </Text>
           ) : (
             <View style={styles.options}>
+              {archivedCurrentAccount ? (
+                <View style={[styles.option, styles.optionSelected, styles.archivedOption]}>
+                  <Text style={[styles.optionText, styles.optionTextSelected]}>
+                    {archivedCurrentAccount.account_name} · archived (current record)
+                  </Text>
+                </View>
+              ) : null}
               {accounts.map((account) => (
                 <Pressable
                   key={account.id}
@@ -498,6 +539,7 @@ export default function TransactionsScreen() {
             <Pressable
               onPress={() => {
                 setEditingId(null);
+                setEditingLinkedPayment(false);
                 setAmount('');
                 setDescription('');
                 setDate(localDate());
@@ -559,9 +601,18 @@ export default function TransactionsScreen() {
               </Pressable>
               <Pressable
                 onPress={() => deleteTransaction(transaction)}
-                style={styles.deleteButton}
+                disabled={transaction.is_commitment_payment === 1}
+                style={[
+                  styles.deleteButton,
+                  transaction.is_commitment_payment === 1 &&
+                    styles.disabledButton,
+                ]}
               >
-                <Text style={styles.deleteButtonText}>Delete</Text>
+                <Text style={styles.deleteButtonText}>
+                  {transaction.is_commitment_payment === 1
+                    ? 'Linked'
+                    : 'Delete'}
+                </Text>
               </Pressable>
             </View>
           ))
@@ -693,6 +744,7 @@ const styles = StyleSheet.create({
     color: GREEN,
     fontWeight: '700',
   },
+  archivedOption: { opacity: 0.75 },
   input: {
     borderWidth: 1,
     borderColor: '#E8E4DA',

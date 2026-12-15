@@ -9,6 +9,12 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
+import {
+  getAccountBalances,
+  getAvailableBalancePaise,
+} from '@/core/account-balances';
+import { getMonthlyFinanceOverview } from '@/core/financial-analytics';
+import { getDashboardHighlights, type DashboardHighlights } from '@/core/financial-analytics';
 
 const COLORS = {
   background: '#F5F2EA',
@@ -49,6 +55,9 @@ export default function HomeScreen() {
   const [balance, setBalance] = useState(0);
   const [income, setIncome] = useState(0);
   const [expenses, setExpenses] = useState(0);
+  const [topCategory, setTopCategory] = useState('No spending recorded');
+  const [topCategoryShare, setTopCategoryShare] = useState(0);
+  const [highlights, setHighlights] = useState<DashboardHighlights>({ budgets: [], commitments: [], savingsGoals: [] });
   const [recentTransactions, setRecentTransactions] = useState<
     {
       id: string;
@@ -65,28 +74,9 @@ export default function HomeScreen() {
       let active = true;
 
       async function loadDashboard() {
-        const balanceResult = await database.getFirstAsync<{
-          balance_paise: number;
-        }>(`
-          SELECT COALESCE(
-            SUM(a.opening_balance_paise + COALESCE(t.net_paise, 0)),
-            0
-          ) AS balance_paise
-          FROM accounts a
-          LEFT JOIN (
-            SELECT
-              account_id,
-              SUM(
-                CASE
-                  WHEN type = 'income' THEN amount_paise
-                  ELSE -amount_paise
-                END
-              ) AS net_paise
-            FROM transactions
-            GROUP BY account_id
-          ) t ON t.account_id = a.id
-          WHERE a.type IN ('cash', 'bank', 'wallet');
-        `);
+        const accountBalances = await getAccountBalances(database);
+        const availableBalancePaise =
+          getAvailableBalancePaise(accountBalances);
 
         const now = new Date();
         const formatDate = (date: Date) =>
@@ -96,28 +86,13 @@ export default function HomeScreen() {
           new Date(now.getFullYear(), now.getMonth(), 1)
         );
 
-        const nextMonth = formatDate(
-          new Date(now.getFullYear(), now.getMonth() + 1, 1)
+        const overview = await getMonthlyFinanceOverview(
+          database,
+          monthStart,
+          formatDate(now)
         );
-
-        const monthlyResult = await database.getFirstAsync<{
-          income_paise: number;
-          expenses_paise: number;
-        }>(
-          `
-          SELECT
-            COALESCE(SUM(
-              CASE WHEN type = 'income' THEN amount_paise ELSE 0 END
-            ), 0) AS income_paise,
-            COALESCE(SUM(
-              CASE WHEN type = 'expense' THEN amount_paise ELSE 0 END
-            ), 0) AS expenses_paise
-          FROM transactions
-          WHERE occurred_at >= ? AND occurred_at < ?;
-          `,
-          `${monthStart}T00:00:00`,
-          `${nextMonth}T00:00:00`
-        );
+        const throughDate = formatDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 30));
+        const dashboardHighlights = await getDashboardHighlights(database, formatDate(now), throughDate);
 
         const recentResults = await database.getAllAsync<{
           id: string;
@@ -136,14 +111,22 @@ export default function HomeScreen() {
             t.occurred_at
           FROM transactions t
           LEFT JOIN categories c ON c.id = t.category_id
+          INNER JOIN accounts a ON a.id = t.account_id
+          WHERE t.type != 'income' OR a.type != 'credit'
           ORDER BY t.occurred_at DESC, t.created_at DESC
           LIMIT 4;
         `);
 
         if (active) {
-          setBalance((balanceResult?.balance_paise ?? 0) / 100);
-          setIncome((monthlyResult?.income_paise ?? 0) / 100);
-          setExpenses((monthlyResult?.expenses_paise ?? 0) / 100);
+          setBalance(availableBalancePaise / 100);
+          setIncome(overview.incomePaise / 100);
+          setExpenses(overview.expensesPaise / 100);
+          const firstCategory = overview.expenseByCategory[0];
+          setTopCategory(firstCategory?.categoryName ?? 'No spending recorded');
+          setTopCategoryShare(overview.expensesPaise > 0 && firstCategory
+            ? Math.min(firstCategory.amountPaise / overview.expensesPaise, 1)
+            : 0);
+          setHighlights(dashboardHighlights);
           setRecentTransactions(
             recentResults.map((item) => {
               const transactionDate = new Date(item.occurred_at);
@@ -203,7 +186,7 @@ export default function HomeScreen() {
             <Text style={styles.brand}>FINASTA</Text>
             <Text style={styles.greeting}>Good morning 👋</Text>
             <Text style={styles.subtitle}>
-              Here's your financial overview.
+              Here&apos;s your financial overview.
             </Text>
           </View>
 
@@ -281,13 +264,61 @@ export default function HomeScreen() {
             </View>
 
             <View style={styles.progressTrack}>
-              <View style={styles.progressFill} />
+              <View style={[styles.progressFill, { width: `${topCategoryShare * 100}%` }]} />
             </View>
 
             <Text style={styles.spendingHint}>
-              Your spending overview will become more useful as you
-              add transactions.
+              {topCategoryShare > 0
+                ? `${topCategory} is your largest category at ${Math.round(topCategoryShare * 100)}% of recorded spending this month.`
+                : 'Add expenses to see your category spending overview.'}
             </Text>
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <SectionHeading title="Budgets and savings" />
+          {highlights.budgets.length === 0 && highlights.savingsGoals.length === 0 ? (
+            <View style={styles.transactionCard}><Text style={styles.spendingHint}>Add a budget or savings goal to see progress here.</Text></View>
+          ) : (
+            <View style={styles.highlightsGrid}>
+              {highlights.budgets.slice(0, 3).map((item) => {
+                const progress = item.limitPaise > 0 ? Math.max(0, Math.min(item.spentPaise / item.limitPaise, 1)) : item.spentPaise > 0 ? 1 : 0;
+                return (
+                  <View key={item.id} style={styles.highlightCard}>
+                    <Text style={styles.highlightName}>{item.name}</Text>
+                    <Text style={styles.transactionCategory}>Budget</Text>
+                    <Text style={styles.highlightAmount}>{formatCurrency(item.remainingPaise / 100)} remaining</Text>
+                    <View style={styles.highlightTrack}><View style={[styles.highlightFill, { width: `${progress * 100}%` }]} /></View>
+                  </View>
+                );
+              })}
+              {highlights.savingsGoals.slice(0, 3).map((item) => {
+                const progress = Math.max(0, Math.min(item.savedPaise / item.targetPaise, 1));
+                return (
+                  <View key={item.id} style={styles.highlightCard}>
+                    <Text style={styles.highlightName}>{item.name}</Text>
+                    <Text style={styles.transactionCategory}>Savings goal</Text>
+                    <Text style={styles.highlightAmount}>{formatCurrency(item.savedPaise / 100)} of {formatCurrency(item.targetPaise / 100)}</Text>
+                    <View style={styles.highlightTrack}><View style={[styles.highlightFill, { width: `${progress * 100}%` }]} /></View>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </View>
+
+        <View style={styles.section}>
+          <SectionHeading title="Upcoming commitments" action="Next 30 days" />
+          <View style={styles.transactionCard}>
+            {highlights.commitments.length === 0 ? <Text style={styles.spendingHint}>No active commitments are due in the next 30 days.</Text> : highlights.commitments.map((item, index) => (
+              <View key={item.id} style={[styles.transaction, index !== highlights.commitments.length - 1 && styles.transactionBorder]}>
+                <View style={styles.transactionInfo}>
+                  <Text style={styles.transactionTitle}>{item.name}</Text>
+                  <Text style={styles.transactionCategory}>{item.type.replace('_', ' ')} · {item.dueDate}</Text>
+                </View>
+                <Text style={styles.transactionAmount}>{formatCurrency(item.amountPaise / 100)}</Text>
+              </View>
+            ))}
           </View>
         </View>
 
@@ -536,11 +567,29 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   progressFill: {
-    width: '65%',
     height: '100%',
     backgroundColor: COLORS.green,
     borderRadius: 8,
   },
+  highlightsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  highlightCard: {
+    backgroundColor: COLORS.card,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 15,
+    gap: 7,
+    flexGrow: 1,
+    flexBasis: 220,
+  },
+  highlightName: { color: COLORS.navy, fontSize: 14, fontWeight: '700' },
+  highlightAmount: { color: COLORS.navy, fontSize: 13, fontWeight: '600' },
+  highlightTrack: { height: 7, backgroundColor: '#EAEFE9', borderRadius: 8, overflow: 'hidden', marginTop: 3 },
+  highlightFill: { height: '100%', backgroundColor: COLORS.green, borderRadius: 8 },
   spendingHint: {
     color: COLORS.muted,
     fontSize: 12,

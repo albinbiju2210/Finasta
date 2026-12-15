@@ -1,6 +1,8 @@
 
 import type { SQLiteDatabase } from 'expo-sqlite';
 
+export const CURRENT_SCHEMA_VERSION = 6;
+
 export async function initializeDatabase(
   database: SQLiteDatabase
 ): Promise<void> {
@@ -15,6 +17,15 @@ export async function initializeDatabase(
       applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
   `);
+
+  const futureSchema = await database.getFirstAsync<{ version: number }>(
+    'SELECT MAX(version) AS version FROM schema_migrations'
+  );
+  if ((futureSchema?.version ?? 0) > CURRENT_SCHEMA_VERSION) {
+    throw new Error(
+      `This database requires schema version ${futureSchema?.version}; this app supports up to ${CURRENT_SCHEMA_VERSION}. Update FINASTA before opening this data.`
+    );
+  }
 
   // Accounts
   await database.execAsync(`
@@ -943,6 +954,253 @@ export async function initializeDatabase(
          VALUES (?, ?)`,
         4,
         'manual_commitment_payment_allocations'
+      );
+    });
+  }
+
+  // Migration 5: Record transfers separately from income and expenses.
+  const transferMigration = await database.getFirstAsync<{ version: number }>(
+    'SELECT version FROM schema_migrations WHERE version = 5'
+  );
+
+  if (!transferMigration) {
+    await database.withTransactionAsync(async () => {
+      await database.execAsync(`
+        CREATE TABLE account_transfers (
+          id TEXT PRIMARY KEY NOT NULL,
+          source_account_id TEXT NOT NULL,
+          destination_account_id TEXT NOT NULL,
+          amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+          occurred_at TEXT NOT NULL,
+          description TEXT NOT NULL,
+          notes TEXT,
+          status TEXT NOT NULL DEFAULT 'posted'
+            CHECK (status IN ('posted', 'voided')),
+          voided_at TEXT,
+          supersedes_transfer_id TEXT UNIQUE,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          CHECK (source_account_id <> destination_account_id),
+          CHECK (
+            (status = 'posted' AND voided_at IS NULL) OR
+            (status = 'voided' AND voided_at IS NOT NULL)
+          ),
+          CHECK (supersedes_transfer_id IS NULL OR supersedes_transfer_id <> id),
+          FOREIGN KEY (source_account_id) REFERENCES accounts(id) ON DELETE RESTRICT,
+          FOREIGN KEY (destination_account_id) REFERENCES accounts(id) ON DELETE RESTRICT,
+          FOREIGN KEY (supersedes_transfer_id) REFERENCES account_transfers(id) ON DELETE RESTRICT
+        );
+
+        CREATE INDEX idx_account_transfers_source_date
+          ON account_transfers(source_account_id, occurred_at);
+        CREATE INDEX idx_account_transfers_destination_date
+          ON account_transfers(destination_account_id, occurred_at);
+        CREATE INDEX idx_account_transfers_status_date
+          ON account_transfers(status, occurred_at);
+
+        CREATE TRIGGER account_transfers_credit_insert
+        BEFORE INSERT ON account_transfers
+        WHEN EXISTS (
+          SELECT 1 FROM accounts
+          WHERE id IN (NEW.source_account_id, NEW.destination_account_id)
+            AND type = 'credit'
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'Credit accounts cannot be used for transfers');
+        END;
+
+        CREATE TRIGGER account_transfers_credit_update
+        BEFORE UPDATE OF source_account_id, destination_account_id
+        ON account_transfers
+        WHEN EXISTS (
+          SELECT 1 FROM accounts
+          WHERE id IN (NEW.source_account_id, NEW.destination_account_id)
+            AND type = 'credit'
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'Credit accounts cannot be used for transfers');
+        END;
+
+        CREATE TRIGGER accounts_prevent_credit_with_transfer
+        BEFORE UPDATE OF type ON accounts
+        WHEN NEW.type = 'credit' AND EXISTS (
+          SELECT 1 FROM account_transfers
+          WHERE source_account_id = OLD.id OR destination_account_id = OLD.id
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'An account with transfer history cannot become credit');
+        END;
+
+        CREATE TRIGGER account_transfers_replacement_insert
+        BEFORE INSERT ON account_transfers
+        WHEN NEW.supersedes_transfer_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM account_transfers
+          WHERE id = NEW.supersedes_transfer_id AND status = 'voided'
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'A replacement requires a voided transfer');
+        END;
+
+        CREATE TRIGGER account_transfers_immutable_details
+        BEFORE UPDATE OF source_account_id, destination_account_id, amount_paise,
+          occurred_at, description, notes, supersedes_transfer_id
+        ON account_transfers
+        BEGIN
+          SELECT RAISE(ABORT, 'Void and replace transfers instead of editing history');
+        END;
+
+        CREATE TRIGGER account_transfers_void_once
+        BEFORE UPDATE OF status, voided_at ON account_transfers
+        WHEN OLD.status <> 'posted' OR NEW.status <> 'voided' OR NEW.voided_at IS NULL
+        BEGIN
+          SELECT RAISE(ABORT, 'A posted transfer can only be voided once');
+        END;
+
+        CREATE TRIGGER account_transfers_no_delete
+        BEFORE DELETE ON account_transfers
+        BEGIN
+          SELECT RAISE(ABORT, 'Void transfers instead of deleting history');
+        END;
+      `);
+
+      await database.runAsync(
+        `INSERT INTO schema_migrations (version, name)
+         VALUES (?, ?)`,
+        5,
+        'account_transfers'
+      );
+    });
+  }
+
+  // Migration 6: Archive accounts without unlinking financial history.
+  const accountArchiveMigration = await database.getFirstAsync<{ version: number }>(
+    'SELECT version FROM schema_migrations WHERE version = 6'
+  );
+
+  if (!accountArchiveMigration) {
+    await database.withTransactionAsync(async () => {
+      const accountColumns = await database.getAllAsync<{ name: string }>(
+        'PRAGMA table_info(accounts)'
+      );
+      if (!accountColumns.some((column) => column.name === 'archived_at')) {
+        await database.execAsync('ALTER TABLE accounts ADD COLUMN archived_at TEXT');
+      }
+
+      await database.execAsync(`
+        CREATE INDEX IF NOT EXISTS idx_accounts_archived
+          ON accounts(archived_at) WHERE archived_at IS NOT NULL;
+
+        CREATE TRIGGER transactions_reject_archived_account_insert
+        BEFORE INSERT ON transactions
+        WHEN EXISTS (
+          SELECT 1 FROM accounts
+          WHERE id = NEW.account_id AND archived_at IS NOT NULL
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'Archived accounts cannot receive new transactions');
+        END;
+
+        CREATE TRIGGER transactions_reject_archived_account_update
+        BEFORE UPDATE OF account_id ON transactions
+        WHEN NEW.account_id <> OLD.account_id AND EXISTS (
+          SELECT 1 FROM accounts
+          WHERE id = NEW.account_id AND archived_at IS NOT NULL
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'Transactions cannot be moved to archived accounts');
+        END;
+
+        CREATE TRIGGER transfers_reject_archived_accounts_insert
+        BEFORE INSERT ON account_transfers
+        WHEN EXISTS (
+          SELECT 1 FROM accounts
+          WHERE id IN (NEW.source_account_id, NEW.destination_account_id)
+            AND archived_at IS NOT NULL
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'Archived accounts cannot be used for new transfers');
+        END;
+
+        CREATE TRIGGER transfers_reject_archived_accounts_update
+        BEFORE UPDATE OF source_account_id, destination_account_id ON account_transfers
+        WHEN (NEW.source_account_id <> OLD.source_account_id
+          OR NEW.destination_account_id <> OLD.destination_account_id)
+          AND EXISTS (
+            SELECT 1 FROM accounts
+            WHERE id IN (NEW.source_account_id, NEW.destination_account_id)
+              AND archived_at IS NOT NULL
+          )
+        BEGIN
+          SELECT RAISE(ABORT, 'Transfers cannot be moved to archived accounts');
+        END;
+
+        CREATE TRIGGER savings_contributions_reject_archived_account_insert
+        BEFORE INSERT ON savings_contributions
+        WHEN NEW.account_id IS NOT NULL AND EXISTS (
+          SELECT 1 FROM accounts
+          WHERE id = NEW.account_id AND archived_at IS NOT NULL
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'Archived accounts cannot be linked to new savings contributions');
+        END;
+
+        CREATE TRIGGER savings_contributions_reject_archived_account_update
+        BEFORE UPDATE OF account_id ON savings_contributions
+        WHEN NEW.account_id IS NOT OLD.account_id
+          AND NEW.account_id IS NOT NULL AND EXISTS (
+            SELECT 1 FROM accounts
+            WHERE id = NEW.account_id AND archived_at IS NOT NULL
+          )
+        BEGIN
+          SELECT RAISE(ABORT, 'Savings contributions cannot be linked to archived accounts');
+        END;
+
+        CREATE TRIGGER commitment_payments_reject_archived_account_insert
+        BEFORE INSERT ON commitment_payments
+        WHEN NEW.transaction_id IS NOT NULL AND EXISTS (
+          SELECT 1 FROM transactions t
+          JOIN accounts a ON a.id = t.account_id
+          WHERE t.id = NEW.transaction_id AND a.archived_at IS NOT NULL
+        )
+        BEGIN
+          SELECT RAISE(ABORT, 'Commitment payments cannot use archived accounts');
+        END;
+
+        CREATE TRIGGER commitment_payments_reject_archived_account_update
+        BEFORE UPDATE OF transaction_id ON commitment_payments
+        WHEN NEW.transaction_id IS NOT OLD.transaction_id
+          AND NEW.transaction_id IS NOT NULL AND EXISTS (
+            SELECT 1 FROM transactions t
+            JOIN accounts a ON a.id = t.account_id
+            WHERE t.id = NEW.transaction_id AND a.archived_at IS NOT NULL
+          )
+        BEGIN
+          SELECT RAISE(ABORT, 'Commitment payments cannot use archived accounts');
+        END;
+
+        CREATE TRIGGER accounts_prevent_delete_with_history
+        BEFORE DELETE ON accounts
+        WHEN EXISTS (SELECT 1 FROM transactions WHERE account_id = OLD.id)
+          OR EXISTS (
+            SELECT 1 FROM account_transfers
+            WHERE source_account_id = OLD.id OR destination_account_id = OLD.id
+          )
+          OR EXISTS (SELECT 1 FROM savings_contributions WHERE account_id = OLD.id)
+          OR EXISTS (
+            SELECT 1 FROM change_logs
+            WHERE entity_type = 'account' AND entity_id = OLD.id
+          )
+          OR OLD.opening_balance_paise <> 0
+        BEGIN
+          SELECT RAISE(ABORT, 'Accounts with financial history cannot be deleted; archive instead');
+        END;
+      `);
+
+      await database.runAsync(
+        `INSERT INTO schema_migrations (version, name)
+         VALUES (?, ?)`,
+        6,
+        'account_archival'
       );
     });
   }

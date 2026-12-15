@@ -15,6 +15,16 @@ import {
   useRouter,
 } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
+import { updateBudgetAllocation } from '@/core/budget-allocations';
+import { parseRupeesToPaise } from '@/core/money';
+import {
+  advanceBudgetPeriodsThrough,
+  getBudgetPeriodSummary,
+  listBudgetPeriods,
+  setBudgetArchived,
+  updateBudgetDefinition,
+  type BudgetPeriodSummary,
+} from '@/core/budget-workflows';
 
 type Budget = {
   id: string;
@@ -22,6 +32,8 @@ type Budget = {
   period_type: string;
   start_date: string;
   end_date: string | null;
+  is_active: number;
+  rollover_mode: 'none' | 'surplus' | 'deficit' | 'both';
 };
 
 type Allocation = {
@@ -80,6 +92,15 @@ export default function BudgetDetailsScreen() {
   const [editingAllocationId, setEditingAllocationId] = useState<string | null>(null);
   const [formError, setFormError] = useState('');
   const [savingAllocation, setSavingAllocation] = useState(false);
+  const [periodHistory, setPeriodHistory] = useState<BudgetPeriodSummary[]>([]);
+  const [editMode, setEditMode] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editLimit, setEditLimit] = useState('');
+  const [editRollover, setEditRollover] = useState<'none' | 'surplus' | 'deficit' | 'both'>('none');
+  const [activePeriodDates, setActivePeriodDates] = useState<{ start: string; end: string } | null>(null);
+  const [rolloverIn, setRolloverIn] = useState(0);
+  const [periodLimit, setPeriodLimit] = useState<number | null>(null);
+  const [categoryRollovers, setCategoryRollovers] = useState<Record<string, number>>({});
 
   const loadDetails = useCallback(async () => {
     if (!budgetId) return;
@@ -87,8 +108,12 @@ export default function BudgetDetailsScreen() {
     setLoading(true);
 
     try {
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      await advanceBudgetPeriodsThrough(db, budgetId, today);
       const budgetRow = await db.getFirstAsync<Budget>(
-        `SELECT id, name, period_type, start_date, end_date
+        `SELECT id, name, period_type, start_date, end_date,
+                is_active, rollover_mode
          FROM budgets
          WHERE id = ?`,
         budgetId
@@ -103,11 +128,7 @@ export default function BudgetDetailsScreen() {
 
       setCategories(categoryRows);
 
-      const activePeriod = await db.getFirstAsync<{
-        id: string;
-        period_start: string;
-        period_end: string;
-      }>(
+      const activePeriod = await db.getFirstAsync<{ id: string; period_start: string; period_end: string }>(
         `SELECT id, period_start, period_end
          FROM budget_periods
          WHERE budget_id = ? AND status = 'active'
@@ -117,39 +138,27 @@ export default function BudgetDetailsScreen() {
       );
 
       if (activePeriod) {
-        const categorySpendingRows =
-          await db.getAllAsync<CategorySpending>(
-            `SELECT
-               category_id,
-               COALESCE(SUM(amount_paise), 0) AS spent_paise
-             FROM transactions
-             WHERE type = 'expense'
-               AND category_id IS NOT NULL
-               AND substr(occurred_at, 1, 10) >= ?
-               AND substr(occurred_at, 1, 10) <= ?
-             GROUP BY category_id`,
-            activePeriod.period_start,
-            activePeriod.period_end
-          );
-
-        const overallSpendingRow = await db.getFirstAsync<{
-          total_spent: number;
-        }>(
-          `SELECT COALESCE(SUM(amount_paise), 0) AS total_spent
-           FROM transactions
-           WHERE type = 'expense'
-             AND substr(occurred_at, 1, 10) >= ?
-             AND substr(occurred_at, 1, 10) <= ?`,
-          activePeriod.period_start,
-          activePeriod.period_end
-        );
-
-        setCategorySpending(categorySpendingRows);
-        setOverallSpent(overallSpendingRow?.total_spent ?? 0);
+        const summary = await getBudgetPeriodSummary(db, activePeriod.id);
+        setActivePeriodDates({ start: activePeriod.period_start, end: activePeriod.period_end });
+        setRolloverIn(summary?.overallRolloverInPaise ?? 0);
+        if (summary) {
+          setOverallSpent(summary.overallSpentPaise);
+          setPeriodLimit(summary.overallLimitPaise);
+          setCategoryRollovers(Object.fromEntries(summary.allocations.filter(item => item.id).map(item => [item.id as string, item.rolloverInPaise])));
+        }
+        setCategorySpending(Array.from(summary?.categorySpending ?? [], ([category_id, spent_paise]) => ({ category_id, spent_paise })));
       } else {
+        setActivePeriodDates(null);
+        setRolloverIn(0);
+        setPeriodLimit(null);
+        setCategoryRollovers({});
         setCategorySpending([]);
         setOverallSpent(0);
       }
+
+      const periods = await listBudgetPeriods(db, budgetId);
+      const summaries = await Promise.all(periods.map((item) => getBudgetPeriodSummary(db, item.id)));
+      setPeriodHistory(summaries.filter((item): item is BudgetPeriodSummary => item !== null));
 
       const overallRow = await db.getFirstAsync<Allocation>(
         `SELECT
@@ -190,6 +199,9 @@ export default function BudgetDetailsScreen() {
       }
 
       setBudget(budgetRow ?? null);
+      setEditName(budgetRow?.name ?? '');
+      setEditLimit(String((overallRow?.limit_paise ?? 0) / 100));
+      setEditRollover(budgetRow?.rollover_mode ?? 'none');
       setOverallAllocation(overallRow ?? null);
       setAllocations(childRows);
     } catch (error) {
@@ -205,7 +217,7 @@ export default function BudgetDetailsScreen() {
     }, [loadDetails])
   );
 
-  const overallLimit = overallAllocation?.limit_paise ?? 0;
+  const overallLimit = periodLimit ?? overallAllocation?.limit_paise ?? 0;
 
   const allocatedAmount = allocations.reduce(
     (sum, item) => sum + item.limit_paise,
@@ -214,12 +226,13 @@ export default function BudgetDetailsScreen() {
 
   const unallocatedAmount = overallLimit - allocatedAmount;
 
-  const overallRemaining = overallLimit - overallSpent;
+  const overallRemaining = overallLimit + rolloverIn - overallSpent;
 
+  const effectiveOverallLimit = overallLimit + rolloverIn;
   const overallProgress =
-    overallLimit > 0
-      ? Math.min(overallSpent / overallLimit, 1)
-      : 0;
+    effectiveOverallLimit > 0
+      ? Math.min(overallSpent / effectiveOverallLimit, 1)
+      : overallSpent > 0 ? 1 : 0;
 
   const getCategorySpent = (categoryId: string | null) => {
     if (!categoryId) return 0;
@@ -262,13 +275,16 @@ export default function BudgetDetailsScreen() {
     }
 
     const amount = Number(allocationAmount);
+    const amountPaise = parseRupeesToPaise(allocationAmount);
 
-    if (!Number.isFinite(amount) || amount <= 0) {
-      setFormError('Enter a valid allocation amount.');
+    if (
+      amountPaise === null ||
+      !Number.isFinite(amount) ||
+      amount < 0
+    ) {
+      setFormError('Enter a valid non-negative allocation amount.');
       return;
     }
-
-    const amountPaise = Math.round(amount * 100);
 
     const currentAllocation = editingAllocationId
       ? allocations.find(item => item.id === editingAllocationId)
@@ -313,29 +329,13 @@ export default function BudgetDetailsScreen() {
 
       if (editingAllocationId) {
         try {
-          await db.withTransactionAsync(async () => {
-            await db.runAsync(
-              `UPDATE budget_allocations
-               SET category_id = ?, name = ?, limit_paise = ?
-               WHERE id = ? AND budget_id = ?`,
-              selectedCategory.id,
-              selectedCategory.name,
-              amountPaise,
-              editingAllocationId,
-              budgetId
-            );
-
-            await db.runAsync(
-              `UPDATE budget_period_allocations
-               SET allocation_name_snapshot = ?,
-                   category_id_snapshot = ?,
-                   limit_paise = ?
-               WHERE allocation_id = ?`,
-              selectedCategory.name,
-              selectedCategory.id,
-              amountPaise,
-              editingAllocationId
-            );
+          await updateBudgetAllocation(db, {
+            budgetId,
+            allocationId: editingAllocationId,
+            activePeriodId: activePeriod.id,
+            categoryId: selectedCategory.id,
+            categoryName: selectedCategory.name,
+            limitPaise: amountPaise,
           });
 
           setEditingAllocationId(null);
@@ -478,6 +478,45 @@ export default function BudgetDetailsScreen() {
     ]);
   };
 
+  const saveBudgetDefinition = async () => {
+    if (!budgetId) return;
+    const limitPaise = parseRupeesToPaise(editLimit);
+    if (limitPaise === null || limitPaise < 0) {
+      setFormError('Enter a valid non-negative overall budget.');
+      return;
+    }
+    try {
+      await updateBudgetDefinition(db, { budgetId, name: editName, totalLimitPaise: limitPaise, rolloverMode: editRollover });
+      setEditMode(false);
+      setFormError('');
+      await loadDetails();
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'Could not update this budget.');
+    }
+  };
+
+  const toggleArchive = () => {
+    if (!budget || !budgetId) return;
+    const archived = budget.is_active === 1;
+    const message = archived ? 'Archive this budget? Its history will remain available.' : 'Restore this budget?';
+    const action = async () => {
+      try {
+        await setBudgetArchived(db, budgetId, archived);
+        await loadDetails();
+      } catch {
+        Alert.alert('Budget update failed', 'The budget status could not be changed.');
+      }
+    };
+    if (Platform.OS === 'web') {
+      if (window.confirm(message)) void action();
+    } else {
+      Alert.alert(archived ? 'Archive budget?' : 'Restore budget?', message, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: archived ? 'Archive' : 'Restore', onPress: () => void action() },
+      ]);
+    }
+  };
+
   return (
     <ScrollView
       style={styles.screen}
@@ -498,6 +537,33 @@ export default function BudgetDetailsScreen() {
           <Text style={styles.subtitle}>
             {budget.period_type.toUpperCase()} budget
           </Text>
+          <View style={styles.allocationActions}>
+            <Pressable style={styles.editButton} onPress={() => setEditMode(!editMode)}>
+              <Text style={styles.editButtonText}>{editMode ? 'Cancel edit' : 'Edit budget'}</Text>
+            </Pressable>
+            <Pressable style={styles.deleteButton} onPress={toggleArchive}>
+              <Text style={styles.deleteButtonText}>{budget.is_active ? 'Archive' : 'Unarchive'}</Text>
+            </Pressable>
+          </View>
+          {budget.is_active === 0 && <Text style={styles.muted}>Archived budget · historical records remain available</Text>}
+          {editMode && budget.is_active === 1 && (
+            <View style={styles.formCard}>
+              <Text style={styles.formLabel}>Budget name</Text>
+              <TextInput style={styles.amountInput} value={editName} onChangeText={setEditName} />
+              <Text style={styles.formLabel}>Overall limit (₹)</Text>
+              <TextInput style={styles.amountInput} value={editLimit} onChangeText={setEditLimit} keyboardType="decimal-pad" />
+              <Text style={styles.formLabel}>Rollover: {editRollover}</Text>
+              <View style={styles.categoryGrid}>
+                {(['none', 'surplus', 'deficit', 'both'] as const).map(mode => (
+                  <Pressable key={mode} style={[styles.categoryOption, editRollover === mode && styles.categoryOptionSelected]} onPress={() => setEditRollover(mode)}>
+                    <Text style={[styles.categoryOptionText, editRollover === mode && styles.categoryOptionTextSelected]}>{mode}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              {!!formError && <Text style={styles.formError}>{formError}</Text>}
+              <Pressable style={styles.saveButton} onPress={saveBudgetDefinition}><Text style={styles.saveButtonText}>Save budget</Text></Pressable>
+            </View>
+          )}
 
           {/* Overall budget - prominent parent card */}
           <View style={styles.overallCard}>
@@ -511,7 +577,7 @@ export default function BudgetDetailsScreen() {
             </Text>
 
             <Text style={styles.overallDescription}>
-              Your total spending limit
+              {activePeriodDates ? `${activePeriodDates.start} to ${activePeriodDates.end}` : 'No active period'}
             </Text>
 
             <View style={styles.spendingSummary}>
@@ -566,7 +632,7 @@ export default function BudgetDetailsScreen() {
             <Text style={styles.countBadge}>{allocations.length}</Text>
           </View>
 
-          <Pressable
+          {budget.is_active === 1 && <Pressable
             style={styles.addAllocationButton}
             onPress={() => {
               setFormError('');
@@ -576,7 +642,7 @@ export default function BudgetDetailsScreen() {
             <Text style={styles.addAllocationButtonText}>
               {showAllocationForm ? '✕ Cancel' : '+ Add Allocation'}
             </Text>
-          </Pressable>
+          </Pressable>}
 
           {showAllocationForm && (
             <View style={styles.formCard}>
@@ -689,11 +755,12 @@ export default function BudgetDetailsScreen() {
 
                   {(() => {
                     const spent = getCategorySpent(item.category_id);
-                    const remaining = item.limit_paise - spent;
+                    const effectiveLimit = item.limit_paise + (categoryRollovers[item.id] ?? 0);
+                    const remaining = effectiveLimit - spent;
                     const progress =
-                      item.limit_paise > 0
-                        ? Math.min(spent / item.limit_paise, 1)
-                        : 0;
+                      effectiveLimit > 0
+                        ? Math.min(spent / effectiveLimit, 1)
+                        : spent > 0 ? 1 : 0;
 
                     return (
                       <View style={styles.categorySpending}>
@@ -718,7 +785,7 @@ export default function BudgetDetailsScreen() {
                               {
                                 width: `${progress * 100}%`,
                                 backgroundColor:
-                                  spent > item.limit_paise
+                                  spent > effectiveLimit
                                     ? '#C34A4A'
                                     : COLORS.green,
                               },
@@ -726,17 +793,17 @@ export default function BudgetDetailsScreen() {
                           />
                         </View>
 
-                        {spent > item.limit_paise && (
+                        {spent > effectiveLimit && (
                           <Text style={styles.overBudgetWarning}>
                             Over budget by{' '}
-                            {formatMoney(spent - item.limit_paise)}
+                            {formatMoney(spent - effectiveLimit)}
                           </Text>
                         )}
                       </View>
                     );
                   })()}
 
-                  <View style={styles.allocationActions}>
+                  {budget.is_active === 1 && <View style={styles.allocationActions}>
                     <Pressable
                       onPress={() => startEditingAllocation(item)}
                       style={styles.editButton}
@@ -750,7 +817,7 @@ export default function BudgetDetailsScreen() {
                     >
                       <Text style={styles.deleteButtonText}>Delete</Text>
                     </Pressable>
-                  </View>
+                  </View>}
                 </View>
               ))}
             </View>
@@ -777,6 +844,26 @@ export default function BudgetDetailsScreen() {
               </Text>
             </View>
           </View>
+
+          <View style={styles.sectionHeader}>
+            <View>
+              <Text style={styles.sectionTitle}>Budget period history</Text>
+              <Text style={styles.sectionSubtitle}>Saved snapshots are retained for every period</Text>
+            </View>
+            <Text style={styles.countBadge}>{periodHistory.length}</Text>
+          </View>
+          {periodHistory.map((item) => (
+            <View key={item.period.id} style={styles.allocationCard}>
+              <View style={styles.spendingRow}>
+                <Text style={styles.allocationName}>{item.period.period_start} – {item.period.period_end}</Text>
+                <Text style={styles.countBadge}>{item.period.status.toUpperCase()}</Text>
+              </View>
+              <Text style={styles.categorySpendingText}>Spent {formatMoney(item.overallSpentPaise)} · Limit {formatMoney(item.overallLimitPaise)}</Text>
+              <Text style={[styles.categorySpendingText, item.overallRemainingPaise < 0 && styles.negativeAmount]}>
+                {item.overallRemainingPaise < 0 ? 'Overspent' : 'Remaining'} {formatMoney(Math.abs(item.overallRemainingPaise))}
+              </Text>
+            </View>
+          ))}
         </>
       )}
     </ScrollView>
