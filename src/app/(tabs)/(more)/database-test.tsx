@@ -1,3 +1,4 @@
+import { statement } from '@/core/database/ownership';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -87,7 +88,7 @@ export default function DatabaseTestScreen() {
         ...parameters: (string | number | null)[]
       ) => {
         await assertTemporaryIdUnused(table, id);
-        await db.runAsync(sql, ...parameters);
+        await statement(db, sql, ...parameters);
         registerTemporaryRecord(table, id);
       };
 
@@ -524,7 +525,7 @@ export default function DatabaseTestScreen() {
           );
 
           try {
-            await db.runAsync(
+            await statement(db,
               `UPDATE transactions
                SET type = 'income'
                WHERE id = ?`,
@@ -547,7 +548,7 @@ export default function DatabaseTestScreen() {
           let linkedAmountUpdateRejected = false;
 
           try {
-            await db.runAsync(
+            await statement(db,
               `UPDATE transactions
                SET amount_paise = ?
                WHERE id = ?`,
@@ -682,7 +683,7 @@ export default function DatabaseTestScreen() {
 
           // Attempt to make the allocation its own parent.
           try {
-            await db.runAsync(
+            await statement(db,
               `UPDATE budget_allocations
                SET parent_allocation_id = ?
                WHERE id = ?`,
@@ -763,7 +764,7 @@ export default function DatabaseTestScreen() {
 
           // Try assigning Budget Two's allocation as Budget One's parent.
           try {
-            await db.runAsync(
+            await statement(db,
               `UPDATE budget_allocations
                SET parent_allocation_id = ?
                WHERE id = ?`,
@@ -837,7 +838,7 @@ export default function DatabaseTestScreen() {
 
           // Attempt to change its limit to a negative amount.
           try {
-            await db.runAsync(
+            await statement(db,
               `UPDATE budget_period_allocations
                SET limit_paise = ?
                WHERE id = ?`,
@@ -893,7 +894,7 @@ export default function DatabaseTestScreen() {
           );
 
           try {
-            await db.runAsync(
+            await statement(db,
               `UPDATE budget_allocations
                SET parent_allocation_id = ?
                WHERE id = ?`,
@@ -949,7 +950,7 @@ export default function DatabaseTestScreen() {
           );
 
           try {
-            await db.runAsync(
+            await statement(db,
               `UPDATE budget_allocations
                SET limit_paise = ?
                WHERE id = ?`,
@@ -1019,7 +1020,7 @@ export default function DatabaseTestScreen() {
             5000
           );
 
-          await db.runAsync(
+          await statement(db,
             'DELETE FROM budget_allocations WHERE id = ?',
             cascadeParentId
           );
@@ -1069,7 +1070,7 @@ export default function DatabaseTestScreen() {
             10000
           );
 
-          await db.runAsync(
+          await statement(db,
             'DELETE FROM budgets WHERE id = ?',
             budgetCascadeId
           );
@@ -2032,7 +2033,7 @@ export default function DatabaseTestScreen() {
 
           for (const id of ids) {
             try {
-              await db.runAsync(
+              await statement(db,
                 `DELETE FROM ${table} WHERE id = ?`,
                 id
               );

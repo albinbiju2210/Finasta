@@ -78,6 +78,18 @@ test('analytics refuses duplicate commitment payment links instead of multiplyin
   } finally { connection.close(); }
 });
 
+test('empty periods return zero totals and exact date bounds include same-day records', async () => {
+  const { connection, database } = fixture();
+  try {
+    const oneDay = await getMonthlyFinanceOverview(database, '2025-01-05', '2025-01-05');
+    assert.equal(oneDay.incomePaise, 500000);
+    assert.equal(oneDay.expensesPaise, 0);
+    connection.exec('DELETE FROM transactions; DELETE FROM commitment_payments; DELETE FROM commitment_payment_allocations;');
+    const empty = await getMonthlyFinanceOverview(database, '2025-01-01', '2025-01-31');
+    assert.deepEqual(empty, { incomePaise: 0, expensesPaise: 0, netPaise: 0, expenseByCategory: [] });
+  } finally { connection.close(); }
+});
+
 test('dashboard highlights use budget accounting and separate upcoming commitments from savings movements', async () => {
   const { connection, database } = fixture();
   try {
@@ -95,6 +107,7 @@ test('dashboard highlights use budget accounting and separate upcoming commitmen
     assert.equal(highlights.budgets[0].remainingPaise, 330000);
     assert.equal(highlights.commitments.length, 1);
     assert.equal(highlights.commitments[0].name, 'Loan');
+    assert.equal(highlights.commitments[0].amountPaise, 100000);
     assert.equal(highlights.savingsGoals[0].savedPaise, 25000);
   } finally { connection.close(); }
 });

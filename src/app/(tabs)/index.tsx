@@ -1,5 +1,12 @@
+import { savingsProgress } from '@/components/savings-model';
+import { liquid, type as typography } from '@/constants/theme';
+import { Lens, LiquidScene } from '@/components/liquid';
 import { useCallback, useState } from 'react';
 import {
+  ActivityIndicator,
+  Platform,
+  StatusBar,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -7,56 +14,118 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import {
   getAccountBalances,
   getAvailableBalancePaise,
 } from '@/core/account-balances';
-import { getMonthlyFinanceOverview } from '@/core/financial-analytics';
-import { getDashboardHighlights, type DashboardHighlights } from '@/core/financial-analytics';
+import {
+  getMonthlyFinanceOverview,
+  getDashboardHighlights,
+  type DashboardHighlights,
+  type MonthlyFinanceOverview,
+} from '@/core/financial-analytics';
 
-const COLORS = {
-  background: '#F5F2EA',
-  card: '#FFFFFF',
-  navy: '#172D40',
-  green: '#236B4C',
-  muted: '#78847F',
-  border: '#E8E4DA',
-  paleGreen: '#EAF1EB',
-  red: '#C65B55',
-};
+type Month = MonthlyFinanceOverview & { start: Date };
 
-function formatCurrency(amount: number) {
-  return (amount < 0 ? '-₹' : '₹') +
-    Math.abs(amount).toLocaleString('en-IN');
+function money(paise: number) {
+  const digits = String(Math.abs(paise)).padStart(3, '0');
+  const rupees = Number(digits.slice(0, -2)).toLocaleString('en-IN');
+  return `${paise < 0 ? '-' : ''}₹${rupees}.${digits.slice(-2)}`;
 }
 
-function SectionHeading({
-  title,
-  action,
-}: {
-  title: string;
-  action?: string;
-}) {
+function SectionHeading({ title, action }: { title: string; action?: string }) {
   return (
-    <View style={styles.sectionHeading}>
-      <Text style={styles.sectionTitle}>{title}</Text>
-      {action ? <Text style={styles.action}>{action}</Text> : null}
+    <View style={styles.row}>
+      <Text accessibilityRole="header" style={styles.heading}>{title}</Text>
+      {action && <Text style={styles.caption}>{action}</Text>}
+    </View>
+  );
+}
+
+function Trend({ months }: { months: Month[] }) {
+  const [metric, setMetric] = useState<'incomePaise' | 'expensesPaise'>('expensesPaise');
+  const [selected, setSelected] = useState(months.length - 1);
+  const [width, setWidth] = useState(0);
+  const floor = Math.min(0, ...months.map(month => month[metric]));
+  const peak = Math.max(1, ...months.map(month => month[metric])) - floor;
+  const step = width / months.length;
+  const points = months.map((month, index) => ({
+    x: step * (index + 0.5),
+    y: 78 - 68 * (month[metric] - floor) / peak,
+    label: month.start.toLocaleDateString('en-IN', { month: 'short' }),
+  }));
+
+  return (
+    <View style={styles.trend}>
+      <Lens layer="trend" />
+      <View style={styles.row}>
+        <Text accessibilityRole="header" style={styles.heading}>Monthly trend</Text>
+        <View style={styles.switch}>
+          <Lens layer="track" />
+          {(['incomePaise', 'expensesPaise'] as const).map(key => (
+            <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: metric === key }}
+              onPress={() => setMetric(key)} style={({ pressed }) => [styles.segment, pressed && styles.pressed]}>
+              {metric === key && <Lens layer="segment" />}
+              <Text style={[styles.control, styles.segmentLabel, metric !== key && styles.inactive]}>
+                {key === 'incomePaise' ? 'Income' : 'Expenses'}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+      <View style={styles.row}>
+        <Text style={styles.value}>{money(months[selected][metric])}</Text>
+        <Text style={styles.caption}>
+          {selected === months.length - 1 ? 'Month to date' :
+            months[selected].start.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}
+        </Text>
+      </View>
+      <View style={styles.plot} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
+        {[10, 44, 78].map(top => <View key={top} style={[styles.grid, { top }]} />)}
+        {width > 0 && points.slice(1).map(({ x, y }, i) => {
+          const previous = points[i];
+          const dy = y - previous.y;
+          const length = Math.hypot(step, dy);
+          return <View key={i} style={[styles.line, {
+            width: length + 1,
+            left: (previous.x + x - length) / 2,
+            top: (previous.y + y) / 2 - 1,
+            transform: [{ rotate: `${Math.atan2(dy, step)}rad` }],
+          }]} />;
+        })}
+        {points.map(({ label, y }, index) => (
+          <Pressable key={label} accessibilityRole="button" accessibilityState={{ selected: selected === index }}
+            accessibilityLabel={`${label}, ${money(months[index][metric])}`}
+            onPress={() => setSelected(index)} style={styles.month}>
+            <View style={[styles.dot, { top: y - 5 }, selected === index && styles.dark]} />
+            <Text style={[styles.caption, selected === index && styles.bold]}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
     </View>
   );
 }
 
 export default function HomeScreen() {
-  const { width } = useWindowDimensions();
-  const isWide = width >= 760;
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS === 'web') return;
+    const entry = StatusBar.pushStackEntry({ barStyle: 'dark-content' });
+    return () => { StatusBar.popStackEntry(entry); };
+  }, []));
+  const [attempt, setAttempt] = useState(0);
+  return <Dashboard key={attempt} onRetry={() => setAttempt(n => n + 1)} />;
+}
+
+function Dashboard({ onRetry }: { onRetry: () => void }) {
+  const { width, fontScale } = useWindowDimensions();
   const database = useSQLiteContext();
 
   const [balance, setBalance] = useState(0);
-  const [income, setIncome] = useState(0);
-  const [expenses, setExpenses] = useState(0);
-  const [topCategory, setTopCategory] = useState('No spending recorded');
-  const [topCategoryShare, setTopCategoryShare] = useState(0);
+  const [months, setMonths] = useState<Month[]>([]);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [highlights, setHighlights] = useState<DashboardHighlights>({ budgets: [], commitments: [], savingsGoals: [] });
   const [recentTransactions, setRecentTransactions] = useState<
     {
@@ -65,13 +134,14 @@ export default function HomeScreen() {
       category: string;
       date: string;
       amount: number;
-      icon: string;
     }[]
   >([]);
 
   useFocusEffect(
     useCallback(() => {
       let active = true;
+      setFailed(false);
+      setHistoryFailed(false);
 
       async function loadDashboard() {
         const accountBalances = await getAccountBalances(database);
@@ -82,14 +152,8 @@ export default function HomeScreen() {
         const formatDate = (date: Date) =>
           `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
-        const monthStart = formatDate(
-          new Date(now.getFullYear(), now.getMonth(), 1)
-        );
-
         const overview = await getMonthlyFinanceOverview(
-          database,
-          monthStart,
-          formatDate(now)
+          database, formatDate(new Date(now.getFullYear(), now.getMonth(), 1)), formatDate(now)
         );
         const throughDate = formatDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 30));
         const dashboardHighlights = await getDashboardHighlights(database, formatDate(now), throughDate);
@@ -118,14 +182,9 @@ export default function HomeScreen() {
         `);
 
         if (active) {
-          setBalance(availableBalancePaise / 100);
-          setIncome(overview.incomePaise / 100);
-          setExpenses(overview.expensesPaise / 100);
-          const firstCategory = overview.expenseByCategory[0];
-          setTopCategory(firstCategory?.categoryName ?? 'No spending recorded');
-          setTopCategoryShare(overview.expensesPaise > 0 && firstCategory
-            ? Math.min(firstCategory.amountPaise / overview.expensesPaise, 1)
-            : 0);
+          setBalance(availableBalancePaise);
+          const current = { start: new Date(now.getFullYear(), now.getMonth(), 1), ...overview };
+          setMonths([current]);
           setHighlights(dashboardHighlights);
           setRecentTransactions(
             recentResults.map((item) => {
@@ -153,152 +212,151 @@ export default function HomeScreen() {
                 title: item.description,
                 category: item.category_name ?? item.type,
                 date,
-                amount:
-                  (item.type === 'income' ? 1 : -1) *
-                  (item.amount_paise / 100),
-                icon: item.type === 'income' ? '💰' : '🧾',
+                amount: item.type === 'income' ? item.amount_paise : -item.amount_paise,
               };
             })
           );
+
+          // Earlier periods are optional. Keep today's dashboard usable if history fails.
+          try {
+            const history = await Promise.all(Array.from({ length: 5 }, async (_, i) => {
+              const start = new Date(now.getFullYear(), now.getMonth() + i - 5, 1);
+              const end = new Date(start.getFullYear(), start.getMonth() + 1, 0);
+              return { start, ...await getMonthlyFinanceOverview(database, formatDate(start), formatDate(end)) };
+            }));
+            if (active) setMonths([...history, current]);
+          } catch (error) {
+            console.error(error);
+            if (active) setHistoryFailed(true);
+          }
         }
       }
 
-      loadDashboard().catch(console.error);
+      loadDashboard().catch(error => {
+        console.error(error);
+        if (active) setFailed(true);
+      });
 
-      return () => {
-        active = false;
-      };
+      return () => { active = false; };
     }, [database])
   );
 
+  const current = months[months.length - 1];
+  if (failed || !current) {
+    return (
+      <SafeAreaView style={[styles.safeArea, styles.center]}>
+        {failed ? <>
+          <Text style={styles.heading}>Couldn’t load your dashboard</Text>
+          <Pressable accessibilityRole="button" style={[styles.pill, styles.dark]} onPress={onRetry}>
+            <Text style={styles.onDark}>Try again</Text>
+          </Pressable>
+        </> : <ActivityIndicator color={liquid.type} />}
+      </SafeAreaView>
+    );
+  }
+
+  const compact = width < 360 || fontScale > 1.2 ||
+    (width < 450 && Math.max(money(current.incomePaise).length, money(current.expensesPaise).length) > 11);
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  const category = current.expenseByCategory[0];
+  const share = category && !current.expenseByCategory.some(r => r.amountPaise < 0) && current.expensesPaise > 0 ? category.amountPaise / current.expensesPaise : 0;
+
   return (
     <SafeAreaView style={styles.safeArea}>
-      <ScrollView
-        contentContainerStyle={[
-          styles.container,
-          isWide && styles.wideContainer,
-        ]}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Header */}
-        <View style={styles.header}>
-          <View>
+      <LiquidScene>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
+        <View style={styles.row}>
+          <View style={{ gap: 4 }}>
             <Text style={styles.brand}>FINASTA</Text>
-            <Text style={styles.greeting}>Good morning 👋</Text>
-            <Text style={styles.subtitle}>
-              Here&apos;s your financial overview.
-            </Text>
+            <Text accessibilityRole="header" style={styles.greeting}>{greeting}</Text>
           </View>
-
-          <View style={styles.avatar}>
-            <Text style={styles.avatarText}>V</Text>
+          <Pressable accessibilityRole="button" onPress={() => router.push('/analytics')} style={({ pressed }) => [styles.pill, pressed && styles.pressed]}>
+            <Lens />
+            <Text style={styles.control}>Analytics  ↗</Text>
+          </Pressable>
+        </View>
+        <View style={styles.balancePanel}>
+          <Lens layer="balance" />
+          <View style={styles.row}>
+            <Text style={styles.heroLabel}>Available balance</Text>
+            <Pressable accessibilityRole="button" onPress={() => router.navigate('/accounts')} style={({ pressed }) => [styles.pill, pressed && styles.pressed]}>
+              <Lens layer="segment" />
+              <Text style={[styles.control, styles.strong]}>Accounts  ↗</Text>
+            </Pressable>
+          </View>
+          <Text numberOfLines={1} adjustsFontSizeToFit style={styles.balance}>{money(balance)}</Text>
+          <Text style={styles.heroLabel}>Cash, bank and wallet accounts</Text>
+          <View style={[styles.row, styles.divider]}>
+            <Text style={styles.heroLabel}>Net this month</Text>
+            <Text style={[styles.value, styles.strong]}>{money(current.netPaise)}</Text>
           </View>
         </View>
-
-        {/* Balance card */}
-        <View style={styles.balanceCard}>
-          <Text style={styles.balanceLabel}>TOTAL BALANCE</Text>
-          <Text style={styles.balanceAmount}>
-            {formatCurrency(balance)}
-          </Text>
-          <Text style={styles.balanceCaption}>
-            Across all your accounts
-          </Text>
-
-          <View style={styles.balanceDivider} />
-
-          <View style={styles.balanceFooter}>
-            <View>
-              <Text style={styles.balanceLabel}>THIS MONTH</Text>
-              <Text style={styles.balanceFooterValue}>
-                {formatCurrency(income - expenses)}
+        <SectionHeading title="This month" action={current.start.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })} />
+        <View style={[styles.summary, compact && styles.stack]}>
+          {(['Income', 'Expenses'] as const).map(label => (
+            <View key={label} style={[styles.metric, !compact && styles.flex]}>
+              <Lens layer="metric" />
+              <View style={styles.inline}>
+                <Text style={[styles.arrow, label === 'Income' ? styles.inflow : styles.outflow]}>{label === 'Income' ? '↙' : '↗'}</Text>
+                <Text style={styles.caption}>{label}</Text>
+              </View>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.value, { color: label === 'Income' ? liquid.success : liquid.danger }]}>
+                {money(label === 'Income' ? current.incomePaise : current.expensesPaise)}
               </Text>
             </View>
-            <View style={styles.balanceBadge}>
-              <Text style={styles.balanceBadgeText}>↗ Overview</Text>
-            </View>
-          </View>
+          ))}
         </View>
-
-        {/* Income and expenses */}
-        <View style={styles.summaryRow}>
-          <View style={styles.summaryCard}>
-            <View style={styles.summaryIcon}>
-              <Text>↙</Text>
+        {highlights.personal && <Pressable accessibilityRole="button" onPress={() => router.push('/debts')} style={styles.card}>
+          <Lens layer="trend" />
+          <Text style={styles.heading}>Debts & Receivables ↗</Text>
+          <Text style={styles.caption}>I owe {money(highlights.personal.owe)} · Owed to me {money(highlights.personal.lent)}</Text>
+        </Pressable>}
+        {months.length === 6 ? <Trend months={months} /> :
+          historyFailed ? <Text style={styles.caption}>Monthly trend unavailable.</Text> : <ActivityIndicator color={liquid.type} />}
+        <View style={styles.card}>
+          <Lens layer="trend" />
+          <SectionHeading title="Top spending category" action="This month" />
+          {share > 0 ? <>
+            <View style={styles.row}>
+              <Text style={styles.bold}>{category.categoryName}</Text>
+              <Text style={styles.caption}>{money(category.amountPaise)} · {Math.round(share * 100)}%</Text>
             </View>
-            <Text style={styles.summaryLabel}>Income</Text>
-            <Text style={styles.summaryAmount}>
-              {formatCurrency(income)}
-            </Text>
-            <Text style={styles.summaryCaption}>This month</Text>
-          </View>
-
-          <View style={styles.summaryCard}>
-            <View style={[styles.summaryIcon, styles.expenseIcon]}>
-              <Text>↗</Text>
+            <View style={styles.highlightTrack}>
+              <View style={[styles.highlightFill, { width: `${share * 100}%` }]} />
             </View>
-            <Text style={styles.summaryLabel}>Expenses</Text>
-            <Text style={styles.summaryAmount}>
-              {formatCurrency(expenses)}
-            </Text>
-            <Text style={styles.summaryCaption}>This month</Text>
-          </View>
-        </View>
-
-        {/* Spending overview */}
-        <View style={styles.section}>
-          <SectionHeading
-            title="Spending overview"
-            action="This month"
-          />
-
-          <View style={styles.spendingCard}>
-            <View style={styles.spendingHeader}>
-              <View>
-                <Text style={styles.spendingLabel}>Total spent</Text>
-                <Text style={styles.spendingAmount}>
-                  {formatCurrency(expenses)}
-                </Text>
-              </View>
-              <Text style={styles.spendingPercentage}>Monthly view</Text>
-            </View>
-
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, { width: `${topCategoryShare * 100}%` }]} />
-            </View>
-
-            <Text style={styles.spendingHint}>
-              {topCategoryShare > 0
-                ? `${topCategory} is your largest category at ${Math.round(topCategoryShare * 100)}% of recorded spending this month.`
-                : 'Add expenses to see your category spending overview.'}
-            </Text>
-          </View>
+          </> : <Text style={styles.caption}>{current.expenseByCategory.some(r => r.amountPaise < 0) ? 'Interest corrections included in net expenses.' : 'No expenses recorded this month.'}</Text>}
         </View>
 
         <View style={styles.section}>
           <SectionHeading title="Budgets and savings" />
           {highlights.budgets.length === 0 && highlights.savingsGoals.length === 0 ? (
-            <View style={styles.transactionCard}><Text style={styles.spendingHint}>Add a budget or savings goal to see progress here.</Text></View>
+            <View style={styles.card}>
+              <Lens layer="trend" />
+              <Text style={styles.caption}>Add a budget or savings goal to see progress here.</Text>
+            </View>
           ) : (
             <View style={styles.highlightsGrid}>
               {highlights.budgets.slice(0, 3).map((item) => {
                 const progress = item.limitPaise > 0 ? Math.max(0, Math.min(item.spentPaise / item.limitPaise, 1)) : item.spentPaise > 0 ? 1 : 0;
                 return (
-                  <View key={item.id} style={styles.highlightCard}>
-                    <Text style={styles.highlightName}>{item.name}</Text>
-                    <Text style={styles.transactionCategory}>Budget</Text>
-                    <Text style={styles.highlightAmount}>{formatCurrency(item.remainingPaise / 100)} remaining</Text>
+                  <View key={item.id} style={[styles.card, styles.highlightCard]}>
+                    <Lens layer="trend" />
+                    <Text style={styles.bold}>{item.name}</Text>
+                    <Text style={styles.caption}>Budget</Text>
+                    <Text style={styles.highlightAmount}>{money(item.remainingPaise)} remaining</Text>
                     <View style={styles.highlightTrack}><View style={[styles.highlightFill, { width: `${progress * 100}%` }]} /></View>
                   </View>
                 );
               })}
               {highlights.savingsGoals.slice(0, 3).map((item) => {
-                const progress = Math.max(0, Math.min(item.savedPaise / item.targetPaise, 1));
+                const { fraction: progress } = savingsProgress(item.savedPaise, item.targetPaise);
                 return (
-                  <View key={item.id} style={styles.highlightCard}>
-                    <Text style={styles.highlightName}>{item.name}</Text>
-                    <Text style={styles.transactionCategory}>Savings goal</Text>
-                    <Text style={styles.highlightAmount}>{formatCurrency(item.savedPaise / 100)} of {formatCurrency(item.targetPaise / 100)}</Text>
+                  <View key={item.id} style={[styles.card, styles.highlightCard]}>
+                    <Lens layer="trend" />
+                    <Text style={styles.bold}>{item.name}</Text>
+                    <Text style={styles.caption}>Savings goal</Text>
+                    <Text style={styles.highlightAmount}>{money(item.savedPaise)} of {money(item.targetPaise)}</Text>
                     <View style={styles.highlightTrack}><View style={[styles.highlightFill, { width: `${progress * 100}%` }]} /></View>
                   </View>
                 );
@@ -309,14 +367,15 @@ export default function HomeScreen() {
 
         <View style={styles.section}>
           <SectionHeading title="Upcoming commitments" action="Next 30 days" />
-          <View style={styles.transactionCard}>
-            {highlights.commitments.length === 0 ? <Text style={styles.spendingHint}>No active commitments are due in the next 30 days.</Text> : highlights.commitments.map((item, index) => (
-              <View key={item.id} style={[styles.transaction, index !== highlights.commitments.length - 1 && styles.transactionBorder]}>
-                <View style={styles.transactionInfo}>
-                  <Text style={styles.transactionTitle}>{item.name}</Text>
-                  <Text style={styles.transactionCategory}>{item.type.replace('_', ' ')} · {item.dueDate}</Text>
+          <View style={styles.card}>
+            <Lens layer="trend" />
+            {highlights.commitments.length === 0 ? <Text style={styles.caption}>No active commitments are due in the next 30 days.</Text> : highlights.commitments.map((item, index) => (
+              <View key={item.id} style={[styles.transaction, compact && styles.stack, index !== highlights.commitments.length - 1 && styles.transactionBorder]}>
+                <View style={!compact && styles.flex}>
+                  <Text style={styles.bold}>{item.name}</Text>
+                  <Text style={styles.caption}>{item.type.replace('_', ' ')} · {item.dueDate}</Text>
                 </View>
-                <Text style={styles.transactionAmount}>{formatCurrency(item.amountPaise / 100)}</Text>
+                <Text style={[styles.transactionAmount, { color: liquid.type }]}>{money(item.amountPaise)}</Text>
               </View>
             ))}
           </View>
@@ -324,14 +383,17 @@ export default function HomeScreen() {
 
         {/* Recent transactions */}
         <View style={styles.section}>
-          <SectionHeading
-            title="Recent transactions"
-            action="See all"
-          />
+          <View style={styles.row}>
+            <Text accessibilityRole="header" style={styles.heading}>Recent transactions</Text>
+            <Pressable accessibilityRole="button" style={styles.pill} onPress={() => router.navigate('/transactions')}>
+              <Text style={styles.control}>See all  ↗</Text>
+            </Pressable>
+          </View>
 
-          <View style={styles.transactionCard}>
+          <View style={styles.card}>
+            <Lens layer="trend" />
             {recentTransactions.length === 0 && (
-              <Text style={styles.spendingHint}>
+              <Text style={styles.caption}>
                 No transactions yet. Add your first transaction to see it here.
               </Text>
             )}
@@ -339,18 +401,16 @@ export default function HomeScreen() {
               <View
                 key={item.id}
                 style={[
-                  styles.transaction,
+                  styles.transaction, compact && styles.stack,
                   index !== recentTransactions.length - 1 &&
                     styles.transactionBorder,
                 ]}
               >
-                <View style={styles.transactionIcon}>
-                  <Text style={styles.transactionEmoji}>{item.icon}</Text>
-                </View>
+                <Text style={[styles.arrow, item.amount > 0 ? styles.inflow : styles.outflow]}>{item.amount > 0 ? '↙' : '↗'}</Text>
 
-                <View style={styles.transactionInfo}>
-                  <Text style={styles.transactionTitle}>{item.title}</Text>
-                  <Text style={styles.transactionCategory}>
+                <View style={!compact && styles.flex}>
+                  <Text style={styles.bold}>{item.title}</Text>
+                  <Text style={styles.caption}>
                     {item.category} · {item.date}
                   </Text>
                 </View>
@@ -361,295 +421,82 @@ export default function HomeScreen() {
                     item.amount > 0 && styles.incomeText,
                   ]}
                 >
-                  {formatCurrency(item.amount)}
+                  {money(item.amount)}
                 </Text>
               </View>
             ))}
           </View>
         </View>
-
-        <Text style={styles.footer}>
-          FINASTA · YOUR MONEY, YOUR CLARITY.
-        </Text>
       </ScrollView>
+      </LiquidScene>
     </SafeAreaView>
   );
 }
 
+const ink = liquid.type;
+const chartInk = liquid.type;
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: COLORS.background,
+  safeArea: { flex: 1, backgroundColor: liquid.base },
+  center: { alignItems: 'center', justifyContent: 'center', gap: 16 },
+  // Clip the scrolling content above the dock while the scene continues beneath it.
+  scroll: { marginBottom: Platform.OS === 'web' ? liquid.dockHeight + liquid.dockInset + 6 : 0 },
+  container: { padding: 16, width: '100%', maxWidth: 800, alignSelf: 'center', gap: 18, paddingBottom: Platform.OS === 'web' ? 18 : 48 },
+  row: {
+    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center',
+    justifyContent: 'space-between', gap: 8,
   },
-  container: {
-    padding: 20,
-    paddingBottom: 48,
-    gap: 24,
+  brand: { color: liquid.label, fontSize: 11, fontWeight: '700', letterSpacing: 3 },
+  greeting: { ...typography.heading, color: ink, fontSize: 24 },
+  heading: { color: ink, fontSize: 18, fontWeight: '600', letterSpacing: -0.4 },
+  pill: { minHeight: 46, justifyContent: 'center', paddingHorizontal: 13, borderRadius: 99 },
+  control: { fontWeight: '600', color: ink, fontSize: 13 },
+  dark: { backgroundColor: liquid.type },
+  onDark: { color: liquid.base },
+  balancePanel: { paddingHorizontal: 22, paddingVertical: 20, gap: 8 },
+  segment: { flex: 1, minHeight: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 22 },
+  segmentLabel: { textAlign: 'center', lineHeight: 18 },
+  inactive: { color: liquid.label, fontWeight: '500' },
+  pressed: { transform: [{ scale: 0.97 }] },
+  heroLabel: { fontSize: 14, color: liquid.label },
+  balance: { ...typography.balance, color: ink, fontSize: 42, fontWeight: '500', letterSpacing: -1.4 },
+  divider: { borderTopColor: liquid.keyline, borderTopWidth: 1, marginTop: 14, paddingTop: 15 },
+  strong: { color: liquid.type },
+  summary: { flexDirection: 'row', gap: 12 },
+  flex: { flex: 1 },
+  inline: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  card: { padding: 16, gap: 12 },
+  metric: { gap: 8, padding: 14 },
+  trend: { gap: 12, padding: 14 },
+  value: { ...typography.number, fontSize: 20, color: ink, fontWeight: '600', letterSpacing: -0.5 },
+  arrow: {
+    backgroundColor: liquid.secondary, color: chartInk, fontSize: 19, width: 32,
+    lineHeight: 32, textAlign: 'center', borderRadius: 16, overflow: 'hidden',
   },
-  wideContainer: {
-    width: '100%',
-    maxWidth: 1100,
-    alignSelf: 'center',
-    padding: 32,
+  inflow: { color: liquid.success, backgroundColor: liquid.successMuted },
+  outflow: { color: liquid.danger, backgroundColor: liquid.dangerMuted },
+  caption: { color: liquid.label, fontSize: 13, lineHeight: 19 },
+  bold: { color: ink, fontSize: 15, fontWeight: '600' },
+  switch: {
+    flexDirection: 'row', width: 166, maxWidth: '100%', padding: 5,
+    borderRadius: liquid.layers.track.radius, backgroundColor: liquid.secondary, overflow: 'hidden',
   },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+  plot: { flexDirection: 'row' },
+  grid: { position: 'absolute', left: 0, right: 0, height: 1, backgroundColor: liquid.keyline },
+  line: { position: 'absolute', height: 2, backgroundColor: chartInk },
+  month: { flex: 1, alignItems: 'center', paddingTop: 92 },
+  dot: {
+    position: 'absolute', width: 10, height: 10, borderRadius: 5,
+    backgroundColor: liquid.base, borderColor: chartInk, borderWidth: 2,
   },
-  brand: {
-    fontSize: 13,
-    fontWeight: '800',
-    letterSpacing: 3,
-    color: COLORS.green,
-    marginBottom: 12,
-  },
-  greeting: {
-    fontSize: 25,
-    fontWeight: '700',
-    color: COLORS.navy,
-  },
-  subtitle: {
-    fontSize: 14,
-    color: COLORS.muted,
-    marginTop: 5,
-  },
-  avatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: COLORS.paleGreen,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarText: {
-    color: COLORS.green,
-    fontWeight: '700',
-    fontSize: 17,
-  },
-  balanceCard: {
-    backgroundColor: COLORS.navy,
-    padding: 24,
-    borderRadius: 22,
-  },
-  balanceLabel: {
-    color: '#B7C7C1',
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 1.5,
-  },
-  balanceAmount: {
-    color: '#FFFFFF',
-    fontSize: 34,
-    fontWeight: '700',
-    marginTop: 12,
-  },
-  balanceCaption: {
-    color: '#B7C7C1',
-    fontSize: 12,
-    marginTop: 5,
-  },
-  balanceDivider: {
-    height: 1,
-    backgroundColor: '#40515A',
-    marginVertical: 22,
-  },
-  balanceFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  balanceFooterValue: {
-    color: '#FFFFFF',
-    fontSize: 18,
-    fontWeight: '600',
-    marginTop: 7,
-  },
-  balanceBadge: {
-    backgroundColor: '#304C42',
-    borderRadius: 20,
-    paddingHorizontal: 13,
-    paddingVertical: 9,
-  },
-  balanceBadgeText: {
-    color: '#D9E9DF',
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  summaryRow: {
-    flexDirection: 'row',
-    gap: 14,
-  },
-  summaryCard: {
-    flex: 1,
-    backgroundColor: COLORS.card,
-    padding: 17,
-    borderRadius: 17,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  summaryIcon: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: COLORS.paleGreen,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  expenseIcon: {
-    backgroundColor: '#F8EAE7',
-  },
-  summaryLabel: {
-    color: COLORS.muted,
-    fontSize: 13,
-    marginTop: 14,
-  },
-  summaryAmount: {
-    color: COLORS.navy,
-    fontSize: 19,
-    fontWeight: '700',
-    marginTop: 5,
-  },
-  summaryCaption: {
-    color: COLORS.muted,
-    fontSize: 11,
-    marginTop: 4,
-  },
-  section: {
-    gap: 14,
-  },
-  sectionHeading: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  sectionTitle: {
-    color: COLORS.navy,
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  action: {
-    color: COLORS.green,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  spendingCard: {
-    backgroundColor: COLORS.card,
-    borderRadius: 17,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 20,
-  },
-  spendingHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  spendingLabel: {
-    color: COLORS.muted,
-    fontSize: 12,
-  },
-  spendingAmount: {
-    color: COLORS.navy,
-    fontSize: 25,
-    fontWeight: '700',
-    marginTop: 5,
-  },
-  spendingPercentage: {
-    color: COLORS.muted,
-    fontSize: 11,
-  },
-  progressTrack: {
-    height: 8,
-    backgroundColor: '#EAEFE9',
-    borderRadius: 8,
-    marginTop: 19,
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    backgroundColor: COLORS.green,
-    borderRadius: 8,
-  },
-  highlightsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
-  highlightCard: {
-    backgroundColor: COLORS.card,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 15,
-    gap: 7,
-    flexGrow: 1,
-    flexBasis: 220,
-  },
-  highlightName: { color: COLORS.navy, fontSize: 14, fontWeight: '700' },
-  highlightAmount: { color: COLORS.navy, fontSize: 13, fontWeight: '600' },
-  highlightTrack: { height: 7, backgroundColor: '#EAEFE9', borderRadius: 8, overflow: 'hidden', marginTop: 3 },
-  highlightFill: { height: '100%', backgroundColor: COLORS.green, borderRadius: 8 },
-  spendingHint: {
-    color: COLORS.muted,
-    fontSize: 12,
-    marginTop: 13,
-    lineHeight: 19,
-  },
-  transactionCard: {
-    backgroundColor: COLORS.card,
-    borderRadius: 17,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    paddingHorizontal: 16,
-  },
-  transaction: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 17,
-    gap: 12,
-  },
-  transactionBorder: {
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
-  },
-  transactionIcon: {
-    width: 42,
-    height: 42,
-    borderRadius: 13,
-    backgroundColor: COLORS.background,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  transactionEmoji: {
-    fontSize: 19,
-  },
-  transactionInfo: {
-    flex: 1,
-  },
-  transactionTitle: {
-    color: COLORS.navy,
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  transactionCategory: {
-    color: COLORS.muted,
-    fontSize: 11,
-    marginTop: 5,
-  },
-  transactionAmount: {
-    color: COLORS.red,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  incomeText: {
-    color: COLORS.green,
-  },
-  footer: {
-    color: COLORS.muted,
-    fontSize: 10,
-    textAlign: 'center',
-    letterSpacing: 1.5,
-    marginTop: 8,
-  },
+  section: { gap: 10, marginTop: 6 },
+  highlightsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  highlightCard: { flexGrow: 1, flexBasis: 220 },
+  highlightAmount: { color: ink, fontSize: 16, fontWeight: '600' },
+  highlightTrack: { height: 7, backgroundColor: liquid.keyline, borderRadius: 8, overflow: 'hidden' },
+  highlightFill: { height: '100%', backgroundColor: chartInk, borderRadius: 8 },
+  transaction: { flexDirection: 'row', alignItems: 'center', paddingVertical: 9, gap: 10 },
+  stack: { flexDirection: 'column', alignItems: 'stretch' },
+  transactionBorder: { borderBottomWidth: 1, borderBottomColor: liquid.keyline },
+  transactionAmount: { ...typography.number, color: liquid.danger, fontSize: 15, fontWeight: '600', maxWidth: '60%' },
+  incomeText: { color: liquid.success },
 });

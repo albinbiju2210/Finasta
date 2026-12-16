@@ -1,3 +1,6 @@
+import { totals } from './personal';
+import { reportSource, personalEnabled, signedTotal } from './report-source';
+import { savingsHighlights } from './savings-goals';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { advanceBudgetPeriodsThrough, getBudgetPeriodSummary } from './budget-workflows';
 
@@ -9,6 +12,7 @@ export type MonthlyFinanceOverview = {
 };
 
 export type DashboardHighlights = {
+  personal?: Awaited<ReturnType<typeof totals>>;
   budgets: { id: string; name: string; spentPaise: number; remainingPaise: number; limitPaise: number }[];
   commitments: { id: string; name: string; amountPaise: number; dueDate: string; type: string }[];
   savingsGoals: { id: string; name: string; savedPaise: number; targetPaise: number }[];
@@ -33,7 +37,7 @@ function safeAdd(total: number, amount: number): number {
   return result;
 }
 
-const EXPENSE_AMOUNT_SQL = `CASE
+export const EXPENSE_AMOUNT_SQL = `CASE
   WHEN NOT EXISTS (SELECT 1 FROM commitment_payments cp0 WHERE cp0.transaction_id = t.id)
     THEN t.amount_paise
   WHEN (SELECT fc0.commitment_type
@@ -49,31 +53,61 @@ const EXPENSE_AMOUNT_SQL = `CASE
   ELSE t.amount_paise
 END`;
 
-export async function getMonthlyFinanceOverview(
-  database: SQLiteDatabase,
-  fromDate: string,
-  toDate: string
-): Promise<MonthlyFinanceOverview> {
+async function checkRange(database: SQLiteDatabase, fromDate: string, toDate: string) {
   if (!isDateOnly(fromDate) || !isDateOnly(toDate) || fromDate > toDate) {
     throw new Error('Enter a valid analytics date range.');
   }
   const duplicateLink = await database.getFirstAsync<{ id: string }>(
-    `SELECT t.id FROM transactions t
+    `SELECT t.id FROM ${await reportSource(database)} t
      JOIN commitment_payments cp ON cp.transaction_id = t.id
      WHERE t.type = 'expense' AND substr(t.occurred_at, 1, 10) BETWEEN ? AND ?
      GROUP BY t.id HAVING COUNT(cp.id) > 1 LIMIT 1`,
     fromDate, toDate
   );
   if (duplicateLink) throw new Error(`Expense transaction ${duplicateLink.id} has multiple linked commitment payments.`);
+}
 
+const recordedIncome = "t.type = 'income' AND a.type != 'credit'";
+
+export type FinanceGroup = {
+  bucket: string; account: string; category: string | null; name: string | null;
+  kind: 'income' | 'expense'; amount: number; entries: number;
+};
+
+// Same eligibility, duplicate protection and interest expression as Home.
+// Aggregate before crossing the SQLite bridge, retaining missing categories.
+export async function financeGroups(database: SQLiteDatabase, from: string, to: string, daily: boolean) {
+  await checkRange(database, from, to);
+  const rows = await database.getAllAsync<FinanceGroup>(`
+    SELECT substr(t.occurred_at,1,?) AS bucket, t.account_id AS account,
+      t.category_id AS category, c.name, t.type AS kind, COUNT(*) AS entries,
+      SUM(CASE WHEN t.type='expense' THEN ${EXPENSE_AMOUNT_SQL} ELSE t.amount_paise END) AS amount
+    FROM ${await reportSource(database)} t LEFT JOIN accounts a ON a.id=t.account_id
+    LEFT JOIN categories c ON c.id=t.category_id
+    WHERE substr(t.occurred_at,1,10) BETWEEN ? AND ?
+      AND (t.type='expense' OR (${recordedIncome}))
+    GROUP BY bucket,t.account_id,t.category_id,t.type ORDER BY bucket`, daily ? 10 : 7, from, to);
+  for (const row of rows) (personalEnabled(database) ? signedTotal : safeAdd)(0, row.amount);
+  return rows;
+}
+
+export { safeAdd as addReportPaise };
+
+export async function getMonthlyFinanceOverview(
+  database: SQLiteDatabase,
+  fromDate: string,
+  toDate: string
+): Promise<MonthlyFinanceOverview> {
+  await checkRange(database, fromDate, toDate);
+  const accumulate = personalEnabled(database) ? signedTotal : safeAdd;
   const incomeRows = await database.getAllAsync<{ amount_paise: number }>(
-    `SELECT t.amount_paise FROM transactions t
+    `SELECT t.amount_paise FROM ${await reportSource(database)} t
      JOIN accounts a ON a.id = t.account_id
-     WHERE t.type = 'income' AND a.type != 'credit'
+     WHERE ${recordedIncome}
        AND substr(t.occurred_at, 1, 10) BETWEEN ? AND ?`,
     fromDate, toDate
   );
-  const incomePaise = incomeRows.reduce((total, row) => safeAdd(total, row.amount_paise), 0);
+  const incomePaise = incomeRows.reduce((total, row) => accumulate(total, row.amount_paise), 0);
 
   const expenseRows = await database.getAllAsync<{
     category_id: string | null;
@@ -81,7 +115,7 @@ export async function getMonthlyFinanceOverview(
     amount_paise: number;
   }>(
     `SELECT t.category_id, c.name AS category_name, ${EXPENSE_AMOUNT_SQL} AS amount_paise
-     FROM transactions t
+     FROM ${await reportSource(database)} t
      LEFT JOIN categories c ON c.id = t.category_id
      WHERE t.type = 'expense' AND substr(t.occurred_at, 1, 10) BETWEEN ? AND ?`,
     fromDate, toDate
@@ -89,12 +123,12 @@ export async function getMonthlyFinanceOverview(
   const categoryTotals = new Map<string | null, { categoryName: string; amountPaise: number }>();
   let expensesPaise = 0;
   for (const row of expenseRows) {
-    expensesPaise = safeAdd(expensesPaise, row.amount_paise);
+    expensesPaise = accumulate(expensesPaise, row.amount_paise);
     const current = categoryTotals.get(row.category_id) ?? {
       categoryName: row.category_name ?? 'Uncategorized expense',
       amountPaise: 0,
     };
-    current.amountPaise = safeAdd(current.amountPaise, row.amount_paise);
+    current.amountPaise = accumulate(current.amountPaise, row.amount_paise);
     categoryTotals.set(row.category_id, current);
   }
   const netPaise = incomePaise - expensesPaise;
@@ -116,6 +150,7 @@ export async function getDashboardHighlights(
   if (!isDateOnly(today) || !isDateOnly(throughDate) || throughDate < today) {
     throw new Error('Enter a valid dashboard date range.');
   }
+  await reportSource(database);
   const budgetRows = await database.getAllAsync<{ id: string; name: string }>(
     'SELECT id, name FROM budgets WHERE is_active = 1 ORDER BY created_at DESC'
   );
@@ -135,22 +170,15 @@ export async function getDashboardHighlights(
     });
   }
   const commitments = await database.getAllAsync<DashboardHighlights['commitments'][number]>(
-    `SELECT id, name, amount_paise, next_due_date AS dueDate,
+    `SELECT id, name, amount_paise AS amountPaise, next_due_date AS dueDate,
             commitment_type AS type
      FROM financial_commitments
      WHERE is_active = 1 AND next_due_date >= ? AND next_due_date <= ?
      ORDER BY next_due_date ASC LIMIT 5`,
     today, throughDate
   );
-  const savingsGoals = await database.getAllAsync<DashboardHighlights['savingsGoals'][number]>(
-    `SELECT g.id, g.name, g.target_amount_paise AS targetPaise,
-            COALESCE(SUM(c.amount_paise), 0) AS savedPaise
-     FROM savings_goals g
-     LEFT JOIN savings_contributions c ON c.goal_id = g.id
-     WHERE g.status IN ('active', 'paused')
-     GROUP BY g.id ORDER BY g.priority DESC, g.created_at DESC LIMIT 5`
-  );
-  return { budgets: budgets.slice(0, 5), commitments, savingsGoals };
+  const savingsGoals = await savingsHighlights(database);
+  return { personal: await totals(database), budgets: budgets.slice(0, 5), commitments, savingsGoals };
 }
 
 export async function getLoanAnalyticsSummary(

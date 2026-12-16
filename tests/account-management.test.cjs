@@ -75,3 +75,27 @@ if (DatabaseSync) {
 } else {
   test.skip('account rename integration test requires node:sqlite', () => {});
 }
+
+test('account creation preserves integer paise and rejects invalid amounts before writes', { skip: !DatabaseSync }, async () => {
+  const { createAccount } = require('../src/core/create-account.ts');
+  const connection = new DatabaseSync(':memory:');
+  try {
+    connection.exec('CREATE TABLE accounts (id TEXT PRIMARY KEY, name TEXT, type TEXT, opening_balance_paise INTEGER)');
+    const db = { runAsync: async (sql, ...args) => connection.prepare(sql).run(...args) };
+    for (const type of ['cash', 'bank', 'wallet', 'credit']) {
+      await createAccount(db, '  Test ' + type + '  ', type, 12345);
+    }
+    for (const invalid of [-1, 0.1, Number.MAX_SAFE_INTEGER + 1]) {
+      await assert.rejects(createAccount(db, 'Test', 'cash', invalid));
+    }
+    await assert.rejects(createAccount(db, '  ', 'bank', 0));
+    const rows = connection.prepare('SELECT * FROM accounts').all();
+    assert.equal(rows.length, 4);
+    for (const row of rows) {
+      assert.equal(row.name, 'Test ' + row.type);
+      assert.equal(row.opening_balance_paise, 12345);
+    }
+  } finally {
+    connection.close();
+  }
+});

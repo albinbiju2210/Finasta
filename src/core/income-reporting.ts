@@ -1,3 +1,5 @@
+import { statement } from './database/ownership';
+import { reportSource, personalEnabled, signedTotal } from './report-source';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 export type IncomeMonth = {
@@ -66,23 +68,31 @@ function addMonthsClamped(anchor: string, monthOffset: number): string {
   return formatDate(firstOfMonth);
 }
 
-function countOccurrences(plan: IncomePlanRow, from: string, to: string): number {
+// Schedule previews and totals use the same inclusive, anchor-based recurrence.
+export function occurrenceDates(plan: IncomePlanRow, from: string, to: string) {
+  if (!validDate(from) || !validDate(to) || from > to || utcDate(to).getTime() - utcDate(from).getTime() > 366 * 86400000) {
+    throw new Error('Choose a schedule of up to one year.');
+  }
+  const dates: string[] = [];
+  countOccurrences(plan, from, to, dates);
+  return dates;
+}
+
+function countOccurrences(plan: IncomePlanRow, from: string, to: string, dates?: string[]): number {
   if (plan.frequency === 'irregular') return 0;
   const lower = plan.start_date > from ? plan.start_date : from;
   const upper = plan.end_date && plan.end_date < to ? plan.end_date : to;
   if (lower > upper) return 0;
 
-  if (plan.frequency === 'daily') {
-    return Math.floor((utcDate(upper).getTime() - utcDate(lower).getTime()) / 86400000) + 1;
-  }
-  if (plan.frequency === 'weekly') {
+  if (plan.frequency === 'daily' || plan.frequency === 'weekly') {
+    const step = (plan.frequency === 'daily' ? 1 : 7) * 86400000;
     const anchor = utcDate(plan.start_date).getTime();
-    const first = utcDate(lower).getTime();
-    const offset = Math.ceil((first - anchor) / (7 * 86400000));
-    const occurrence = anchor + Math.max(0, offset) * 7 * 86400000;
-    return occurrence > utcDate(upper).getTime()
-      ? 0
-      : Math.floor((utcDate(upper).getTime() - occurrence) / (7 * 86400000)) + 1;
+    const first = anchor + Math.ceil((utcDate(lower).getTime() - anchor) / step) * step;
+    const count = Math.max(0, Math.floor((utcDate(upper).getTime() - first) / step) + 1);
+    if (dates) {
+      for (let i = 0; i < count; i++) dates.push(formatDate(new Date(first + i * step)));
+    }
+    return count;
   }
 
   let count = 0;
@@ -94,7 +104,12 @@ function countOccurrences(plan: IncomePlanRow, from: string, to: string): number
   for (let offset = 0; offset <= months; offset += 1) {
     const candidate = addMonthsClamped(plan.start_date, anchorOffset + offset);
     if (candidate < lower || candidate > upper) continue;
-    if (plan.frequency === 'monthly' || candidate.slice(5) === plan.start_date.slice(5)) count += 1;
+    const annualOccurrence = candidate.slice(5) === plan.start_date.slice(5) ||
+      (plan.start_date.slice(5) === '02-29' && candidate.slice(5) === '02-28');
+    if (plan.frequency === 'monthly' || annualOccurrence) {
+      dates?.push(candidate);
+      count += 1;
+    }
   }
   return count;
 }
@@ -105,6 +120,20 @@ function addPaise(total: number, amount: number): number {
     throw new Error('Income amounts must be non-negative safe integer paise.');
   }
   return next;
+}
+
+// Per-plan expectations only. v6 receipts have no plan foreign key.
+export async function planForecast(database: SQLiteDatabase, from: string, to: string) {
+  if (!validDate(from) || !validDate(to) || from > to) throw new Error('Invalid forecast range.');
+  const plans = await database.getAllAsync<IncomePlanRow & { id: string }>(
+    `SELECT id, name, expected_amount_paise, frequency, start_date, end_date
+     FROM income_plans WHERE is_active = 1 AND start_date <= ?
+       AND (end_date IS NULL OR end_date >= ?) ORDER BY name,id`, to, from);
+  const items = plans.map(plan => {
+    const count = countOccurrences(plan, from, to);
+    return { ...plan, count, expected: addPaise(0, plan.expected_amount_paise * count) };
+  });
+  return { items, total: items.reduce((sum, item) => addPaise(sum, item.expected), 0) };
 }
 
 export async function getIncomeReport(
@@ -121,7 +150,7 @@ export async function getIncomeReport(
     amount_paise: number;
   }>(
     `SELECT t.category_id, c.name AS category_name, SUM(t.amount_paise) AS amount_paise
-     FROM transactions t
+     FROM ${await reportSource(database)} t
      INNER JOIN accounts a ON a.id = t.account_id
      LEFT JOIN categories c ON c.id = t.category_id
      WHERE t.type = 'income' AND a.type != 'credit'
@@ -131,7 +160,7 @@ export async function getIncomeReport(
   );
   const actualByMonthRows = await database.getAllAsync<{ month: string; amount_paise: number }>(
     `SELECT substr(t.occurred_at, 1, 7) AS month, SUM(t.amount_paise) AS amount_paise
-     FROM transactions t INNER JOIN accounts a ON a.id = t.account_id
+     FROM ${await reportSource(database)} t INNER JOIN accounts a ON a.id = t.account_id
      WHERE t.type = 'income' AND a.type != 'credit'
        AND substr(t.occurred_at, 1, 10) >= ? AND substr(t.occurred_at, 1, 10) <= ?
      GROUP BY substr(t.occurred_at, 1, 7)`,
@@ -168,7 +197,8 @@ export async function getIncomeReport(
     categoryName: row.category_name ?? 'Uncategorized income',
     amountPaise: row.amount_paise,
   })).sort((a, b) => b.amountPaise - a.amountPaise);
-  const actualPaise = byCategory.reduce((total, row) => addPaise(total, row.amountPaise), 0);
+  const accumulate = personalEnabled(database) ? signedTotal : addPaise;
+  const actualPaise = byCategory.reduce((total, row) => accumulate(total, row.amountPaise), 0);
   const expectedPaise = months.reduce((total, row) => addPaise(total, row.expectedPaise), 0);
   return { fromDate, toDate, actualPaise, expectedPaise, byCategory, months };
 }
@@ -209,6 +239,7 @@ export async function getIncomeTargetProgress(
   asOfDate: string
 ): Promise<IncomeTargetProgress[]> {
   if (!validDate(asOfDate)) throw new Error('Enter a valid date for income target progress.');
+  const targetSource = await reportSource(database);
   const targets = await database.getAllAsync<TargetRow>(
     `SELECT id, name, target_amount_paise, period_type, start_date, end_date
      FROM income_targets WHERE is_active = 1 ORDER BY created_at DESC`
@@ -219,13 +250,13 @@ export async function getIncomeTargetProgress(
     if (!window) continue;
     const actual = await database.getFirstAsync<{ amount_paise: number | null }>(
       `SELECT SUM(t.amount_paise) AS amount_paise
-       FROM transactions t INNER JOIN accounts a ON a.id = t.account_id
+       FROM ${targetSource} t INNER JOIN accounts a ON a.id = t.account_id
        WHERE t.type = 'income' AND a.type != 'credit'
          AND substr(t.occurred_at, 1, 10) >= ? AND substr(t.occurred_at, 1, 10) <= ?`,
       window.start, window.end
     );
     const actualAmountPaise = actual?.amount_paise ?? 0;
-    addPaise(0, actualAmountPaise);
+    (personalEnabled(database) ? signedTotal : addPaise)(0, actualAmountPaise);
     results.push({
       id: target.id, name: target.name, targetAmountPaise: target.target_amount_paise,
       actualAmountPaise, startDate: window.start,
@@ -255,7 +286,7 @@ export async function createIncomeTarget(
     if (!existing) { id = candidate; break; }
   }
   if (!id) throw new Error('Could not create a unique income target ID.');
-  await database.runAsync(
+  await statement(database,
     `INSERT INTO income_targets (id, name, target_amount_paise, period_type, start_date, end_date)
      VALUES (?, ?, ?, ?, ?, ?)`,
     id, name, input.targetAmountPaise, input.periodType, input.startDate, input.endDate ?? null
@@ -269,7 +300,7 @@ export async function setIncomeTargetActive(
   active: boolean
 ): Promise<void> {
   if (!targetId.trim()) throw new Error('Income target ID is required.');
-  const result = await database.runAsync(
+  const result = await statement(database,
     'UPDATE income_targets SET is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
     active ? 1 : 0,
     targetId

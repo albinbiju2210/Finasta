@@ -1,4 +1,8 @@
-import { useFocusEffect } from 'expo-router';
+import { Lens } from '@/components/liquid';
+import { palette as c, glass, type as typography } from '@/constants/theme';
+import { GlassScreen, GlassInput, GlassChoice } from '@/components/glass';
+import { Action } from '@/components/account-ui';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useRef, useState } from 'react';
 import {
@@ -8,7 +12,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 import { getActiveAccounts, type ActiveAccountOption } from '@/core/account-management';
@@ -21,9 +24,9 @@ import {
 } from '@/core/account-transfers';
 import { parseRupeesToPaise } from '@/core/money';
 
-const GREEN = '#236B4C';
-const NAVY = '#172D40';
-const MUTED = '#78847F';
+const LINK = c.accent;
+const NAVY = c.text;
+const MUTED = c.textSecondary;
 const today = () => {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -31,6 +34,7 @@ const today = () => {
 const formatRupees = (paise: number) => `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export default function TransfersScreen() {
+  const { from } = useLocalSearchParams<{ from?: string }>();
   const database = useSQLiteContext();
   const savingRef = useRef(false);
   const [accounts, setAccounts] = useState<ActiveAccountOption[]>([]);
@@ -53,15 +57,16 @@ export default function TransfersScreen() {
         getActiveAccounts(database),
         getAccountTransfers(database),
       ]);
-      setAccounts(accountRows.filter((account) => account.type !== 'credit'));
+      const eligible = accountRows.filter(account => account.type !== 'credit');
+      setAccounts(eligible);
       setTransfers(transferRows);
-      setSourceId((current) => current || accountRows.find((account) => account.type !== 'credit')?.id || '');
+      setSourceId((current) => eligible.find(account => account.id === (current || from))?.id ?? (from ? '' : eligible[0]?.id ?? ''));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Could not load transfers.');
     } finally {
       setLoading(false);
     }
-  }, [database]);
+  }, [database, from]);
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
@@ -131,93 +136,88 @@ export default function TransfersScreen() {
   };
 
   return (
-    <View style={styles.screen}>
+    <GlassScreen>
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={styles.brand}>FINASTA</Text>
+        <View style={styles.actions}>
+          <Action light label="‹ Back" onPress={() => router.canGoBack() ? router.back() : router.replace('/accounts')} />
+        </View>
         <Text style={styles.title}>Transfers</Text>
         <Text style={styles.subtitle}>Move money between your accounts. Transfers do not count as income or spending.</Text>
 
         <View style={styles.card}>
+          <Lens layer="trend" />
           <Text style={styles.sectionTitle}>{editing ? 'Correct transfer' : 'New transfer'}</Text>
+          {!loading && accounts.length < 2 && <Text style={styles.subtitle}>Transfers require two active cash, bank or wallet accounts.</Text>}
           <Text style={styles.label}>From</Text>
-          <View style={styles.choices}>{accounts.map((account) => <Choice key={`from-${account.id}`} label={account.name} selected={sourceId === account.id} disabled={destinationId === account.id} onPress={() => chooseAccount(account, true)} />)}</View>
+          <View style={styles.choices}>{accounts.map((account) => <GlassChoice key={`from-${account.id}`} label={account.name} selected={sourceId === account.id} disabled={destinationId === account.id} onPress={() => chooseAccount(account, true)} />)}</View>
           <Text style={styles.label}>To</Text>
-          <View style={styles.choices}>{accounts.map((account) => <Choice key={`to-${account.id}`} label={account.name} selected={destinationId === account.id} disabled={sourceId === account.id} onPress={() => chooseAccount(account, false)} />)}</View>
+          <View style={styles.choices}>{accounts.map((account) => <GlassChoice key={`to-${account.id}`} label={account.name} selected={destinationId === account.id} disabled={sourceId === account.id} onPress={() => chooseAccount(account, false)} />)}</View>
           <Text style={styles.label}>Amount (₹)</Text>
-          <TextInput value={amount} onChangeText={setAmount} placeholder="0.00" keyboardType="decimal-pad" style={styles.input} />
+          <GlassInput value={amount} onChangeText={setAmount} placeholder="0.00" keyboardType="decimal-pad" style={styles.input} />
           <Text style={styles.label}>Date (YYYY-MM-DD)</Text>
-          <TextInput value={date} onChangeText={setDate} placeholder="2026-01-31" keyboardType="numbers-and-punctuation" style={styles.input} />
+          <GlassInput value={date} onChangeText={setDate} placeholder="2026-01-31" keyboardType="numbers-and-punctuation" style={styles.input} />
           <Text style={styles.label}>Description</Text>
-          <TextInput value={description} onChangeText={setDescription} placeholder="e.g. Monthly savings transfer" style={styles.input} />
+          <GlassInput value={description} onChangeText={setDescription} placeholder="e.g. Monthly savings transfer" style={styles.input} />
           <Text style={styles.label}>Notes (optional)</Text>
-          <TextInput value={notes} onChangeText={setNotes} placeholder="Add a note" style={styles.input} />
+          <GlassInput value={notes} onChangeText={setNotes} placeholder="Add a note" style={styles.input} />
           {message ? <Text style={styles.message}>{message}</Text> : null}
-          <Pressable onPress={() => void save()} disabled={saving} style={[styles.primaryButton, saving && styles.disabled]}><Text style={styles.primaryText}>{saving ? 'Saving…' : editing ? 'Save correction' : 'Record transfer'}</Text></Pressable>
-          {editing ? <Pressable onPress={resetForm} style={styles.cancelButton}><Text style={styles.cancelText}>Cancel correction</Text></Pressable> : null}
+          <Pressable accessibilityRole="button" onPress={() => void save()} disabled={saving || accounts.length < 2} style={[styles.primaryButton, (saving || accounts.length < 2) && styles.disabled]}><Text style={styles.primaryText}>{saving ? 'Saving…' : editing ? 'Save correction' : 'Record transfer'}</Text></Pressable>
+          {editing ? <Pressable accessibilityRole="button" onPress={resetForm} style={styles.cancelButton}><Text style={styles.cancelText}>Cancel correction</Text></Pressable> : null}
         </View>
 
         <View style={styles.historyHeader}><Text style={styles.sectionTitle}>Transfer history</Text><Text style={styles.count}>{transfers.length}</Text></View>
-        {loading ? <ActivityIndicator color={GREEN} /> : transfers.length === 0 ? <View style={styles.empty}><Text style={styles.emptyTitle}>No transfers yet</Text><Text style={styles.subtitle}>Transfers between your accounts will appear here.</Text></View> : transfers.map((transfer) => (
+        {loading ? <ActivityIndicator color={LINK} /> : transfers.length === 0 ? <View style={styles.empty}><Lens layer="row" /><Text style={styles.emptyTitle}>No transfers yet</Text><Text style={styles.subtitle}>Transfers between your accounts will appear here.</Text></View> : transfers.map((transfer) => (
           <View key={transfer.id} style={[styles.transferCard, transfer.status === 'voided' && styles.voidedCard]}>
+            <Lens layer="row" />
             <View style={styles.transferTop}><Text style={styles.transferAmount}>{formatRupees(transfer.amount_paise)}</Text><Text style={[styles.status, transfer.status === 'voided' && styles.voidedStatus]}>{transfer.status === 'posted' ? 'Posted' : 'Voided'}</Text></View>
             <Text style={styles.transferRoute}>{transfer.source_account_name}  →  {transfer.destination_account_name}</Text>
             <Text style={styles.transferMeta}>{transfer.occurred_at.slice(0, 10)} · {transfer.description}</Text>
             {transfer.notes ? <Text style={styles.transferMeta}>{transfer.notes}</Text> : null}
-            {transfer.status === 'posted' ? <View style={styles.actions}><Pressable onPress={() => startEdit(transfer)}><Text style={styles.actionText}>Correct</Text></Pressable><Pressable onPress={() => setConfirmingVoid(transfer)}><Text style={styles.dangerText}>Void</Text></Pressable></View> : null}
+            {transfer.status === 'posted' ? <View style={styles.actions}><Pressable accessibilityRole="button" onPress={() => startEdit(transfer)}><Text style={styles.actionText}>Correct</Text></Pressable><Pressable accessibilityRole="button" onPress={() => setConfirmingVoid(transfer)}><Text style={styles.dangerText}>Void</Text></Pressable></View> : null}
             {transfer.supersedes_transfer_id ? <Text style={styles.transferMeta}>Correction of an earlier transfer</Text> : null}
           </View>
         ))}
       </ScrollView>
       <Modal visible={confirmingVoid !== null} transparent animationType="fade" onRequestClose={() => setConfirmingVoid(null)}>
-        <View style={styles.backdrop}><View style={styles.confirmCard}><Text style={styles.sectionTitle}>Void this transfer?</Text><Text style={styles.subtitle}>The record will remain in history, and the amount will be returned to the source and removed from the destination balance.</Text><View style={styles.confirmActions}><Pressable onPress={() => setConfirmingVoid(null)} style={styles.cancelButton}><Text style={styles.cancelText}>Keep transfer</Text></Pressable><Pressable onPress={() => void confirmVoid()} style={styles.dangerButton}><Text style={styles.primaryText}>Void transfer</Text></Pressable></View></View></View>
+        <View style={styles.backdrop}><View style={styles.confirmCard}><Text style={styles.sectionTitle}>Void this transfer?</Text><Text style={styles.subtitle}>The record will remain in history, and the amount will be returned to the source and removed from the destination balance.</Text><View style={styles.confirmActions}><Pressable accessibilityRole="button" onPress={() => setConfirmingVoid(null)} style={styles.cancelButton}><Text style={styles.cancelText}>Keep transfer</Text></Pressable><Pressable accessibilityRole="button" onPress={() => void confirmVoid()} style={styles.dangerButton}><Text style={styles.primaryText}>Void transfer</Text></Pressable></View></View></View>
       </Modal>
-    </View>
+    </GlassScreen>
   );
 }
 
-function Choice({ label, selected, disabled, onPress }: { label: string; selected: boolean; disabled: boolean; onPress: () => void }) {
-  return <Pressable accessibilityRole="button" accessibilityState={{ selected, disabled }} disabled={disabled} onPress={onPress} style={[styles.choice, selected && styles.choiceSelected, disabled && styles.choiceDisabled]}><Text style={[styles.choiceText, selected && styles.choiceTextSelected]}>{label}</Text></Pressable>;
-}
-
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#F5F2EA' },
   content: { padding: 24, paddingBottom: 48, width: '100%', maxWidth: 760, alignSelf: 'center' },
-  brand: { color: GREEN, fontSize: 12, fontWeight: '800', letterSpacing: 3, marginBottom: 8 },
-  title: { color: NAVY, fontSize: 30, fontWeight: '700' },
+  brand: { color: LINK, fontSize: 12, fontWeight: '600', letterSpacing: 3, marginBottom: 8 },
+  title: typography.title,
   subtitle: { color: MUTED, fontSize: 14, lineHeight: 21, marginTop: 6 },
-  card: { backgroundColor: '#FFFFFF', borderRadius: 20, padding: 20, marginTop: 24 },
+  card: { ...glass.panel, padding: 20, marginTop: 24 },
   sectionTitle: { color: NAVY, fontSize: 19, fontWeight: '700' },
   label: { color: NAVY, fontSize: 13, fontWeight: '600', marginTop: 17, marginBottom: 8 },
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  choice: { borderWidth: 1, borderColor: '#E8E4DA', borderRadius: 12, paddingHorizontal: 13, paddingVertical: 10 },
-  choiceSelected: { backgroundColor: '#EAEFE9', borderColor: GREEN },
-  choiceDisabled: { opacity: 0.35 },
-  choiceText: { color: MUTED, fontWeight: '600', fontSize: 13 },
-  choiceTextSelected: { color: GREEN },
-  input: { backgroundColor: '#FAFAF8', borderWidth: 1, borderColor: '#E8E4DA', borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, color: NAVY, fontSize: 15 },
+  input: { ...glass.input },
   message: { color: MUTED, lineHeight: 19, marginTop: 13 },
-  primaryButton: { backgroundColor: GREEN, borderRadius: 13, padding: 15, alignItems: 'center', marginTop: 20 },
+  primaryButton: { ...glass.button, padding: 15, alignItems: 'center', marginTop: 20 },
   disabled: { opacity: 0.6 },
-  primaryText: { color: '#FFFFFF', fontWeight: '700' },
+  primaryText: { color: c.primaryForeground, fontWeight: '700' },
   cancelButton: { padding: 13, alignItems: 'center' },
   cancelText: { color: MUTED, fontWeight: '700' },
   historyHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 30, marginBottom: 12 },
   count: { color: MUTED },
-  empty: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 20 },
+  empty: { ...glass.card, padding: 20 },
   emptyTitle: { color: NAVY, fontSize: 16, fontWeight: '700' },
-  transferCard: { backgroundColor: '#FFFFFF', borderRadius: 16, padding: 17, marginBottom: 10 },
+  transferCard: { ...glass.card, padding: 17, marginBottom: 10 },
   voidedCard: { opacity: 0.7 },
-  transferTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  transferAmount: { color: NAVY, fontSize: 18, fontWeight: '700' },
-  status: { color: GREEN, fontSize: 12, fontWeight: '700' },
+  transferTop: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center' },
+  transferAmount: { fontVariant: ['tabular-nums'], color: NAVY, fontSize: 18, fontWeight: '700' },
+  status: { color: LINK, fontSize: 12, fontWeight: '700' },
   voidedStatus: { color: MUTED },
   transferRoute: { color: NAVY, fontWeight: '600', marginTop: 9 },
   transferMeta: { color: MUTED, fontSize: 12, lineHeight: 18, marginTop: 6 },
-  actions: { flexDirection: 'row', gap: 20, marginTop: 12 },
-  actionText: { color: GREEN, fontWeight: '700' },
-  dangerText: { color: '#C65B55', fontWeight: '700' },
-  backdrop: { flex: 1, backgroundColor: 'rgba(15,30,35,0.48)', justifyContent: 'center', padding: 24 },
-  confirmCard: { backgroundColor: '#FFFFFF', borderRadius: 20, padding: 22 },
-  confirmActions: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', marginTop: 16 },
-  dangerButton: { backgroundColor: '#C65B55', borderRadius: 12, paddingHorizontal: 15, paddingVertical: 12 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 20, marginTop: 12 },
+  actionText: { paddingVertical: 14, color: LINK, fontWeight: '700' },
+  dangerText: { paddingVertical: 14, color: c.danger, fontWeight: '700' },
+  backdrop: { flex: 1, backgroundColor: c.scrim, justifyContent: 'center', padding: 24 },
+  confirmCard: { ...glass.sheet, maxWidth: 480, width: '100%', alignSelf: 'center', borderRadius: 20, padding: 22 },
+  confirmActions: { gap: 10, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', marginTop: 16 },
+  dangerButton: { backgroundColor: c.danger, borderRadius: 12, paddingHorizontal: 15, paddingVertical: 12 },
 });

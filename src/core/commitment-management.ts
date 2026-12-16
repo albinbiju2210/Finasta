@@ -1,3 +1,4 @@
+import { statement } from './database/ownership';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 export async function setCommitmentActive(
@@ -9,7 +10,7 @@ export async function setCommitmentActive(
     throw new Error('Commitment ID is required.');
   }
 
-  const result = await database.runAsync(
+  const result = await statement(database,
     `UPDATE financial_commitments
      SET is_active = ?, updated_at = CURRENT_TIMESTAMP
      WHERE id = ?`,

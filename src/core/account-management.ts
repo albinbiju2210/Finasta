@@ -1,3 +1,4 @@
+import { statement } from './database/ownership';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 export type ActiveAccountOption = {
@@ -27,7 +28,7 @@ export async function renameAccount(
     throw new Error('Enter an account name.');
   }
 
-  const result = await database.runAsync(
+  const result = await statement(database,
     `UPDATE accounts
      SET name = ?
      WHERE id = ?`,

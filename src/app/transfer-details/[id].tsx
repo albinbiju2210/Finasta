@@ -1,12 +1,15 @@
+import { Lens } from '@/components/liquid';
+import { GlassScreen } from '@/components/glass';
+import { palette as c, glass, type as typography } from '@/constants/theme';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { getAccountTransfer, type AccountTransfer } from '@/core/account-transfers';
 
-const GREEN = '#236B4C';
-const NAVY = '#172D40';
-const MUTED = '#78847F';
+const LINK = c.accent;
+const NAVY = c.text;
+const MUTED = c.textSecondary;
 const formatRupees = (paise: number) => `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 function statusLabel(transfer: AccountTransfer): string {
@@ -40,15 +43,16 @@ export default function TransferDetailsScreen() {
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   return (
-    <View style={styles.screen}>
-      <ScrollView contentContainerStyle={styles.content}>
+    <GlassScreen>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <Pressable accessibilityRole="button" onPress={() => router.back()} style={styles.backButton}><Text style={styles.backText}>‹ Back</Text></Pressable>
-        {loading ? <ActivityIndicator color={GREEN} size="large" /> : error ? <Text style={styles.title}>{error}</Text> : transfer ? (
+        {loading ? <ActivityIndicator color={LINK} size="large" /> : error ? <Text style={styles.title}>{error}</Text> : transfer ? (
           <>
             <Text style={styles.brand}>FINASTA · TRANSFER</Text>
             <Text style={styles.title}>{formatRupees(transfer.amount_paise)}</Text>
             <Text style={styles.subtitle}>{statusLabel(transfer)}</Text>
             <View style={styles.card}>
+              <Lens layer="trend" />
               <Detail label="Date" value={transfer.occurred_at.slice(0, 10)} />
               <Detail label="From" value={transfer.source_account_name} />
               <Detail label="To" value={transfer.destination_account_name} />
@@ -65,7 +69,7 @@ export default function TransferDetailsScreen() {
           </>
         ) : null}
       </ScrollView>
-    </View>
+    </GlassScreen>
   );
 }
 
@@ -74,22 +78,21 @@ function Detail({ label, value }: { label: string; value: string }) {
 }
 
 function RelatedTransfer({ label, transferId }: { label: string; transferId: string }) {
-  return <Pressable onPress={() => router.push({ pathname: '/transfer-details/[id]', params: { id: transferId } } as unknown as import('expo-router').Href)} style={styles.related}><Text style={styles.relatedLabel}>{label}</Text><Text style={styles.relatedText}>View linked history record ›</Text></Pressable>;
+  return <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/transfer-details/[id]', params: { id: transferId } } as unknown as import('expo-router').Href)} style={styles.related}><Lens layer="row" /><Text style={styles.relatedLabel}>{label}</Text><Text style={styles.relatedText}>View linked history record ›</Text></Pressable>;
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#F5F2EA' },
   content: { padding: 24, paddingBottom: 48, width: '100%', maxWidth: 700, alignSelf: 'center' },
   backButton: { alignSelf: 'flex-start', paddingVertical: 8, paddingRight: 12, marginBottom: 18 },
-  backText: { color: GREEN, fontWeight: '700', fontSize: 15 },
-  brand: { color: GREEN, fontSize: 12, fontWeight: '800', letterSpacing: 2.5, marginBottom: 10 },
+  backText: { color: LINK, fontWeight: '700', fontSize: 15 },
+  brand: { color: LINK, fontSize: 12, fontWeight: '600', letterSpacing: 2.5, marginBottom: 10 },
   title: { color: NAVY, fontSize: 29, fontWeight: '700' },
   subtitle: { color: MUTED, fontSize: 14, marginTop: 7 },
-  card: { backgroundColor: '#FFFFFF', borderRadius: 18, padding: 19, marginTop: 23 },
-  detail: { borderBottomWidth: 1, borderBottomColor: '#EEECE5', paddingVertical: 13 },
+  card: { ...glass.panel, padding: 19, marginTop: 23 },
+  detail: { borderBottomWidth: 1, borderBottomColor: c.border, paddingVertical: 13 },
   label: { color: MUTED, fontSize: 12, marginBottom: 5 },
-  value: { color: NAVY, fontSize: 15, fontWeight: '600' },
-  related: { backgroundColor: '#EAEFE9', borderRadius: 15, padding: 16, marginTop: 13 },
+  value: { ...typography.number, color: NAVY, fontSize: 15, fontWeight: '600' },
+  related: { ...glass.card, padding: 16, marginTop: 13 },
   relatedLabel: { color: NAVY, fontWeight: '700' },
-  relatedText: { color: GREEN, fontWeight: '600', marginTop: 6 },
+  relatedText: { color: LINK, fontWeight: '600', marginTop: 6 },
 });

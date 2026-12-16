@@ -1,3 +1,5 @@
+import { statement } from './database/ownership';
+import { reportSource, personalEnabled, signedTotal } from './report-source';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 export type BudgetPeriodType =
@@ -32,6 +34,8 @@ export type BudgetPeriodSummary = {
   period: BudgetPeriod;
   overallLimitPaise: number;
   overallRolloverInPaise: number;
+  lateInterestPaise?: number;
+  appliedInterestPaise?: number;
   overallSpentPaise: number;
   overallRemainingPaise: number;
   categorySpending: Map<string, number>;
@@ -68,6 +72,7 @@ type SnapshotRow = {
 
 type ExpenseRow = {
   category_id: string | null;
+  shifted: number;
   budget_expense_paise: number;
 };
 
@@ -266,8 +271,12 @@ async function getPeriodExpenses(
   database: SQLiteDatabase,
   period: BudgetPeriod
 ): Promise<ExpenseRow[]> {
+  const source = await reportSource(database);
+  const ledger = source === 'personal_report_entries';
+  // Each budget freezes attribution independently. Only interest arriving after
+  // its period closed moves to the local posting day for this budget.
   return database.getAllAsync<ExpenseRow>(
-    `SELECT t.category_id,
+    `SELECT t.category_id, ${ledger ? "late.transaction_id IS NOT NULL" : "0"} shifted,
        CASE
          WHEN cp.id IS NULL THEN t.amount_paise
          WHEN fc.commitment_type = 'emi' THEN
@@ -278,12 +287,15 @@ async function getPeriodExpenses(
            ), 0)
          ELSE t.amount_paise
        END AS budget_expense_paise
-     FROM transactions t
+     FROM ${source} t
+     ${ledger ? `LEFT JOIN (SELECT l.transaction_id,
+         max(l.posted_day, date(p.period_end,'+1 day')) posted_day
+       FROM personal_late_interest l JOIN budget_periods p ON p.id=l.period_id WHERE p.budget_id=?) late ON late.transaction_id=t.id` : ''}
      LEFT JOIN commitment_payments cp ON cp.transaction_id = t.id
      LEFT JOIN financial_commitments fc ON fc.id = cp.commitment_id
      WHERE t.type = 'expense'
-       AND substr(t.occurred_at, 1, 10) >= ?
-       AND substr(t.occurred_at, 1, 10) <= ?`,
+       AND ${ledger ? "coalesce(late.posted_day,substr(t.occurred_at,1,10))" : "substr(t.occurred_at,1,10)"} BETWEEN ? AND ?`,
+    ...(ledger ? [period.budget_id] : []),
     period.period_start,
     period.period_end
   );
@@ -296,6 +308,12 @@ function addSafe(total: number, amount: number): number {
   return result;
 }
 
+// A negative net is a correction credit, not a negative raw spend.
+// Pass that credit as additional funds to the existing remaining/rollover rules.
+function adjusted(carry: number, net: number): [number, number] {
+  return net < 0 ? [signedTotal(carry, -net), 0] : [carry, net];
+}
+
 export async function getBudgetPeriodSummary(
   database: SQLiteDatabase,
   periodId: string
@@ -305,14 +323,20 @@ export async function getBudgetPeriodSummary(
   if (!period) return null;
   const expenses = await getPeriodExpenses(database, period);
   const categorySpending = new Map<string, number>();
+  const accumulate = personalEnabled(database) ? signedTotal : addSafe;
+  const lateInterestPaise = personalEnabled(database) && period.status==='closed'
+    ? (await database.getFirstAsync<{n:number}>(`SELECT sum(o.adjustment) n FROM personal_late_interest l
+        JOIN personal_postings o ON o.transaction_id=l.transaction_id WHERE l.period_id=?`, period.id))?.n ?? 0 : 0;
+  let appliedInterestPaise = 0;
   let overallSpentPaise = 0;
   for (const expense of expenses) {
     const value = expense.budget_expense_paise;
-    overallSpentPaise = addSafe(overallSpentPaise, value);
+    if (expense.shifted) appliedInterestPaise = accumulate(appliedInterestPaise,value);
+    overallSpentPaise = accumulate(overallSpentPaise, value);
     if (expense.category_id) {
       categorySpending.set(
         expense.category_id,
-        addSafe(categorySpending.get(expense.category_id) ?? 0, value)
+        accumulate(categorySpending.get(expense.category_id) ?? 0, value)
       );
     }
   }
@@ -333,7 +357,7 @@ export async function getBudgetPeriodSummary(
       limitPaise: row.limit_paise,
       rolloverInPaise: row.rollover_in_paise,
       spentPaise,
-      remainingPaise: calculateBudgetRemaining(row.limit_paise, row.rollover_in_paise, spentPaise),
+      remainingPaise: calculateBudgetRemaining(row.limit_paise, ...adjusted(row.rollover_in_paise, spentPaise)),
     };
   });
 
@@ -341,11 +365,12 @@ export async function getBudgetPeriodSummary(
     period,
     overallLimitPaise: overall?.limit_paise ?? 0,
     overallRolloverInPaise: period.rollover_in_paise,
+    ...(lateInterestPaise ? {lateInterestPaise} : {}),
+    ...(appliedInterestPaise ? {appliedInterestPaise} : {}),
     overallSpentPaise,
     overallRemainingPaise: calculateBudgetRemaining(
       overall?.limit_paise ?? 0,
-      period.rollover_in_paise,
-      overallSpentPaise
+      ...adjusted(period.rollover_in_paise, overallSpentPaise)
     ),
     categorySpending,
     allocations,
@@ -380,8 +405,7 @@ async function advanceOnePeriod(
     const rollover = getBudgetRollover(
       budget.rollover_mode,
       allocation.limitPaise,
-      allocation.rolloverInPaise,
-      allocation.spentPaise
+      ...adjusted(allocation.rolloverInPaise, allocation.spentPaise)
     );
     if (allocation.name === 'Overall budget') overallCarry = rollover;
     if (allocation.id) carryByAllocation.set(allocation.id, rollover);
@@ -533,7 +557,7 @@ export async function setBudgetArchived(
   archived: boolean
 ): Promise<void> {
   if (!budgetId.trim()) throw new Error('A budget ID is required.');
-  const result = await database.runAsync(
+  const result = await statement(database,
     `UPDATE budgets SET is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
     archived ? 0 : 1,
     budgetId

@@ -1,0 +1,150 @@
+import { statement } from '../core/database/ownership';
+import { reportSource, movementFields, movementJoin } from '../core/report-source';
+import type { SQLiteDatabase } from 'expo-sqlite';
+import { getActiveAccounts } from '../core/account-management';
+import { EXPENSE_AMOUNT_SQL } from '../core/financial-analytics';
+import { parseRupeesToPaise } from '../core/money';
+import { updateTransaction } from '../core/transaction-service';
+
+export type Kind = 'income' | 'expense';
+export type Category = { id: string; name: string; type: Kind };
+export type Entry = {
+  personal_label?: string; principal?: number; interest?: number; interest_type?: 'income' | 'expense';
+  agreement_id?: string; adjustment?: number;
+  id: string; type: Kind; description: string; amount_paise: number; occurred_at: string;
+  category_id: string | null; category_name: string | null;
+  account_id: string; account_name: string; archived_at: string | null;
+  payment_count: number; commitment_name: string | null; reported_paise: number;
+};
+export type Filters = {
+  type: Kind | ''; account: string; category: string | null; start: string; end: string;
+};
+export const all: Filters = { type: '', account: '', category: '', start: '', end: '' };
+
+export function localDay(date = new Date()) {
+  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, '0'), String(date.getDate()).padStart(2, '0')].join('-');
+}
+
+export function validDay(day: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const date = new Date(day + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+}
+
+export function period(previous = false, today = new Date()) {
+  const year = today.getFullYear();
+  const month = today.getMonth();
+  return {
+    start: localDay(new Date(year, previous ? month - 1 : month, 1)),
+    end: previous ? localDay(new Date(year, month, 0)) : localDay(today),
+  };
+}
+
+// Keep the original movement visible even when only part of it enters reports.
+export async function loadActivity(db: SQLiteDatabase) {
+  await reportSource(db);
+  const [accounts, categories, entries] = await Promise.all([
+    getActiveAccounts(db),
+    db.getAllAsync<Category>('SELECT id, name, type FROM categories ORDER BY name'),
+    db.getAllAsync<Entry>(`
+      SELECT ${movementFields(db)} t.id, t.account_id, t.category_id, t.type, t.amount_paise, t.description, t.occurred_at,
+        c.name AS category_name, a.name AS account_name, a.archived_at,
+        (SELECT COUNT(*) FROM commitment_payments p WHERE p.transaction_id = t.id) AS payment_count,
+        (SELECT f.name FROM commitment_payments p JOIN financial_commitments f ON f.id = p.commitment_id
+          WHERE p.transaction_id = t.id LIMIT 1) AS commitment_name,
+        CASE WHEN t.type = 'expense' THEN ${EXPENSE_AMOUNT_SQL}
+             WHEN a.type = 'credit' THEN 0 ELSE t.amount_paise END AS reported_paise
+      FROM transactions t ${movementJoin(db)} JOIN accounts a ON a.id = t.account_id
+      LEFT JOIN categories c ON c.id = t.category_id
+      ORDER BY t.occurred_at DESC, t.created_at DESC, t.id DESC`),
+  ]);
+  for (const row of entries) {
+    if (row.personal_label) row.reported_paise = row.adjustment!;
+  }
+  const historical = new Map(accounts.map(a => [a.id, a.name]));
+  for (const row of entries) {
+    if (row.archived_at) historical.set(row.account_id, row.account_name + ' · archived');
+  }
+  return { accounts, categories, entries, historical: Array.from(historical, ([id, name]) => ({ id, name })) };
+}
+export type Activity = Awaited<ReturnType<typeof loadActivity>>;
+
+export function activityView(entries: Entry[], filters: Filters, search: string) {
+  const query = search.trim().toLowerCase();
+  const days = new Map<string, Entry[]>();
+  let income = 0, expenses = 0, count = 0, invalid = false;
+  for (const row of entries) {
+    const kind = row.personal_label ? (row.interest ? row.interest_type : null) : row.type;
+    const date = row.occurred_at.slice(0, 10);
+    if ((filters.start && date < filters.start) || (filters.end && date > filters.end) ||
+        (filters.type && kind !== filters.type) ||
+        (filters.account && row.account_id !== filters.account) ||
+        (filters.category !== '' && row.category_id !== filters.category) ||
+        !row.description.toLowerCase().includes(query)) continue;
+    const group = days.get(date) ?? [];
+    group.push(row);
+    days.set(date, group);
+    count++;
+    if (row.payment_count > 1 || !Number.isSafeInteger(row.reported_paise) || (!row.personal_label && row.reported_paise < 0)) invalid = true;
+    if (kind === 'income') income += row.reported_paise;
+    else expenses += row.reported_paise;
+  }
+  const totals = invalid || !Number.isSafeInteger(income) || !Number.isSafeInteger(expenses) || !Number.isSafeInteger(income - expenses)
+    ? null : { income, expenses, net: income - expenses };
+  return { count, totals, sections: Array.from(days, ([title, data]) => ({ title, data })) };
+}
+
+export function amountInput(paise: number) {
+  const digits = String(paise).padStart(3, '0');
+  return digits.slice(0, -2) + '.' + digits.slice(-2);
+}
+
+export function parseAmount(value: string) {
+  const input = value.trim();
+  if (!/^\d+(?:\.\d{1,2})?$/.test(input)) return null;
+  const paise = parseRupeesToPaise(input);
+  if (paise === null || paise <= 0) return null;
+  const [whole, fraction = ''] = input.split('.');
+  return amountInput(paise) === Number(whole) + '.' + fraction.padEnd(2, '0') ? paise : null;
+}
+
+type Draft = { type: Kind; amount: string; account: string; category: string; date: string; description: string };
+
+export function validate(draft: Draft, data: Activity, entry?: Entry) {
+  const amountPaise = parseAmount(draft.amount);
+  if (amountPaise === null) return 'Enter a positive INR amount with up to two decimal places.';
+  if (entry?.payment_count && (entry.amount_paise !== amountPaise || entry.type !== draft.type)) {
+    return 'The payment controls its amount and type.';
+  }
+  if (!validDay(draft.date)) return 'Enter a valid date in YYYY-MM-DD format.';
+  if (!draft.account || (draft.account !== entry?.account_id && !data.accounts.some(a => a.id === draft.account))) {
+    return 'Choose an active account.';
+  }
+  const category = data.categories.find(c => c.id === draft.category && c.type === draft.type);
+  if (!category) return 'Choose a matching category.';
+  return {
+    accountId: draft.account, categoryId: category.id, amountPaise, type: draft.type,
+    description: draft.description.trim() || category.name,
+    occurredAt: entry && draft.date === entry.occurred_at.slice(0, 10)
+      ? entry.occurred_at : draft.date + 'T12:00:00',
+  };
+}
+
+// v6 has a shared update service. Insert and delete retain the screen's existing SQL.
+export async function saveEntry(db: SQLiteDatabase, input: Exclude<ReturnType<typeof validate>, string>, entry?: Entry) {
+  if (entry?.personal_label) throw new Error('Use a personal correction.');
+  if (entry) return updateTransaction(db, { transactionId: entry.id, ...input });
+  await statement(db,
+    `INSERT INTO transactions (id, account_id, category_id, type, amount_paise, description, occurred_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `txn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    input.accountId, input.categoryId, input.type, input.amountPaise, input.description, input.occurredAt
+  );
+}
+
+export async function removeEntry(db: SQLiteDatabase, entry: Entry) {
+  if (entry.personal_label) throw new Error('Use a personal reversal.');
+  if (entry.payment_count) throw new Error('Linked payment cannot be deleted.');
+  const result = await statement(db, 'DELETE FROM transactions WHERE id = ?', entry.id);
+  if (result.changes !== 1) throw new Error('Transaction no longer exists.');
+}

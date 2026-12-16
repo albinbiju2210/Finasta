@@ -1,3 +1,4 @@
+import { statement } from './database/ownership';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 export type IncomeType =
@@ -21,6 +22,7 @@ export type IncomePlan = {
   start_date: string;
   end_date: string | null;
   is_active: number;
+  configuration_json: string;
 };
 
 export type IncomePlanInput = {
@@ -74,9 +76,9 @@ export async function listIncomePlans(
 ): Promise<IncomePlan[]> {
   return database.getAllAsync<IncomePlan>(`
     SELECT id, name, description, income_type, expected_amount_paise,
-           frequency, start_date, end_date, is_active
+           frequency, start_date, end_date, is_active, configuration_json
     FROM income_plans
-    ORDER BY is_active DESC, start_date DESC, created_at DESC
+    ORDER BY is_active DESC, start_date DESC, created_at DESC, id
   `);
 }
 
@@ -87,7 +89,7 @@ export async function createIncomePlan(
   const { name, description } = validateIncomePlanInput(input);
 
   const id = await getUnusedPlanId(database);
-  await database.runAsync(
+  await statement(database,
     `INSERT INTO income_plans
        (id, name, description, income_type, expected_amount_paise,
         frequency, start_date, end_date)
@@ -112,7 +114,7 @@ export async function updateIncomePlan(
   if (!planId.trim()) throw new Error('Income plan ID is required.');
   const { name, description } = validateIncomePlanInput(input);
 
-  const result = await database.runAsync(
+  const result = await statement(database,
     `UPDATE income_plans
      SET name = ?, description = ?, income_type = ?,
          expected_amount_paise = ?, frequency = ?, start_date = ?,
@@ -136,12 +138,35 @@ export async function setIncomePlanActive(
   planId: string,
   active: boolean
 ): Promise<void> {
-  const result = await database.runAsync(
+  const plan = await database.getFirstAsync<Pick<IncomePlan, 'configuration_json'>>(
+    'SELECT configuration_json FROM income_plans WHERE id = ?', planId);
+  if (!plan) throw new Error('Income plan was not found.');
+  if (active && archived(plan)) throw new Error('Restore the plan before activating it.');
+  const result = await statement(database,
     `UPDATE income_plans
      SET is_active = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE id = ?`,
+     WHERE id = ? AND configuration_json = ?`,
     active ? 1 : 0,
-    planId
+    planId, plan.configuration_json
   );
   if (result.changes !== 1) throw new Error('Income plan was not found.');
+}
+
+
+export function archived(plan: Pick<IncomePlan, 'configuration_json'>) {
+  try { return JSON.parse(plan.configuration_json)?.incomeArchived === true; }
+  catch { return false; }
+}
+
+// Preserve other configuration keys. Restore to inactive so forecasts only
+// change again after an explicit activation.
+export async function archivePlan(db: SQLiteDatabase, plan: IncomePlan, archive: boolean) {
+  if (archived(plan) === archive) throw new Error('This plan already has that status.');
+  const result = await statement(db,
+    `UPDATE income_plans SET is_active=0, updated_at=CURRENT_TIMESTAMP,
+       configuration_json=json_set(configuration_json,'$.incomeArchived',json(?))
+     WHERE id=? AND configuration_json=? AND is_active=?
+       AND CASE WHEN json_valid(configuration_json) THEN json_type(configuration_json)='object' ELSE 0 END`,
+    archive ? 'true' : 'false', plan.id, plan.configuration_json, plan.is_active);
+  if (result.changes !== 1) throw new Error('Could not update the plan. Refresh and check its configuration.');
 }

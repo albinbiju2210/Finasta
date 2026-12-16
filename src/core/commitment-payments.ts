@@ -31,6 +31,17 @@ type ExistingPayment = {
 };
 
 type RecordPaymentInput = {
+  // A UI review is single-use. Validate it against the ledger inside the write transaction.
+  reviewed?: {
+    paymentCount: number;
+    allocationCount: number;
+    installment: number;
+    configuration: string;
+    due: string | null;
+    interest: number;
+    principal: number;
+    unapplied: number;
+  };
   commitmentId: string;
   accountId: string;
   categoryId: string;
@@ -342,6 +353,20 @@ export async function recordCommitmentPayment(
       alreadyPaidInterestPaise: interestPaid,
       alreadyPaidPrincipalPaise: principalPaid,
     });
+
+    const review = input.reviewed;
+    if (review && (
+      existingPayments.length !== review.paymentCount ||
+      existingAllocations.length !== review.allocationCount ||
+      installment.installment !== review.installment ||
+      commitment.configuration_json !== review.configuration ||
+      commitment.next_due_date !== review.due ||
+      allocation.interestPaidPaise !== review.interest ||
+      allocation.principalPaidPaise !== review.principal ||
+      allocation.unappliedPaise !== review.unapplied
+    )) {
+      throw new Error('The loan or payment has changed. Reload and review the latest installment.');
+    }
 
     const completedInstallments = allocations.filter(
       ({ installment: row, interestPaid: oldInterest,

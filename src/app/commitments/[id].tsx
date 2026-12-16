@@ -1,452 +1,134 @@
-import { useCallback, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
-import {
-  useFocusEffect,
-  useLocalSearchParams,
-  useRouter,
-} from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { generateLoanSchedule } from '@/core/loan-schedule';
-import {
-  listCommitmentPaymentHistory,
-  type CommitmentPaymentHistoryRow,
-} from '@/core/commitment-payment-history';
+import { useCallback, useState } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Action, money, ui, useAccountRead } from '@/components/account-ui';
+import { cycles, details, kinds, type Detail } from '@/components/commitment-model';
+import { CommitmentSheet, type Task } from '@/components/commitment-sheet';
+import { Loading, Pair, Progress, Tag } from '@/components/commitment-ui';
+import { FinancialSummaryCard, GlassCard, GlassChoice, GlassScreen } from '@/components/glass';
+import { palette as c } from '@/constants/theme';
 
-const COLORS = {
-  background: '#F5F2EA',
-  navy: '#172D40',
-  green: '#236B4C',
-  muted: '#78847F',
-  white: '#FFFFFF',
-};
+function Schedule({ data }: { data: Detail }) {
+  const [all, setAll] = useState(false);
+  const [limit, setLimit] = useState(8);
+  const rows = all ? data.schedule : data.schedule.filter(row => !row.complete);
+  return <GlassCard>
+    <Text style={ui.heading}>Repayment schedule</Text>
+    <View style={ui.row}>
+      <GlassChoice selected={!all} label="Remaining" onPress={() => setAll(false)} />
+      <GlassChoice selected={all} label="All" onPress={() => setAll(true)} />
+    </View>
+    {!rows.length && <Text style={ui.body}>No installments remaining.</Text>}
+    {rows.slice(0, limit).map(row => {
+      const due = row === data.next ? data.item.next_due_date : row.due;
+      return <View key={row.installment} style={s.section}>
+        <View style={[ui.row, ui.between]}>
+          <Text style={ui.name}>Installment {row.installment}</Text>
+          <Text style={[ui.meta, ui.badge]}>{row.complete ? 'Paid' : row.paid ? 'Partial' :
+            row === data.next ? 'Next' : 'Unpaid'}</Text>
+        </View>
+        {!!due && <Text style={ui.meta}>Due {due}</Text>}
+        <Pair label="Scheduled" value={money(row.emiPaise)} />
+        <Pair label="Principal" value={money(row.principalPaidPaise)} />
+        <Pair label="Interest" value={money(row.interestPaise)} />
+        <Pair label="Applied" value={money(row.paid)} />
+        <Pair label="Scheduled balance" value={money(row.closingPrincipalPaise)} />
+      </View>;
+    })}
+    {rows.length > limit && <Action light label="Show more" onPress={() => setLimit(limit + 8)} />}
+    <Text style={ui.meta}>Only recorded due dates are shown. Scheduled balances assume each installment is paid in full.</Text>
+  </GlassCard>;
+}
 
-type Commitment = {
-  id: string;
-  name: string;
-  description: string | null;
-  commitment_type: string;
-  amount_paise: number;
-  frequency: string;
-  start_date: string;
-  next_due_date: string | null;
-  end_date: string | null;
-  total_installments: number | null;
-  remaining_installments: number | null;
-  configuration_json: string;
-  is_active: number;
-};
-
-type LoanConfiguration = {
-  loan?: {
-    principalPaise: number;
-    outstandingPrincipalPaise: number;
-    annualInterestRate: number;
-    tenureMonths: number;
-    interestMethod: 'reducing' | 'flat';
-  };
-};
+function History({ data }: { data: Detail }) {
+  const [limit, setLimit] = useState(8);
+  return <GlassCard>
+    <Text style={ui.heading}>Payment history</Text>
+    {!data.payments.length && <Text style={ui.body}>No payments recorded yet.</Text>}
+    {data.payments.slice(0, limit).map(p => <View key={p.id} style={s.section}>
+      <Pair label={p.installment_number ? 'Installment ' + p.installment_number : 'Payment'} value={money(p.amount_paise)} />
+      <Text style={ui.meta}>Recorded · {p.paid_at.slice(0, 10)}{p.due_date ? ' · Due ' + p.due_date : ''}</Text>
+      {p.installment_number !== null && <>
+        <Pair label="Principal" value={money(p.principal_paid_paise)} />
+        <Pair label="Interest" value={money(p.interest_paid_paise)} />
+      </>}
+      {p.unapplied_paise > 0 && <Pair label="Unapplied at payment" value={money(p.unapplied_paise)} />}
+      {p.manually_allocated_paise > 0 && <Pair label="Allocated later" value={money(p.manually_allocated_paise)} />}
+      {p.allocated.map((a, i) => <View key={i} style={ui.group}>
+        <Text style={ui.meta}>Manual allocation · Installment {a.installment_number}</Text>
+        <Pair label="Principal" value={money(a.principal_paid_paise)} />
+        <Pair label="Interest" value={money(a.interest_paid_paise)} />
+      </View>)}
+      {p.unapplied_paise > 0 && <Pair label="Still unapplied" value={money(p.available)} />}
+      {!!p.notes && <Text style={ui.body}>{p.notes}</Text>}
+    </View>)}
+    {data.payments.length > limit && <Action light label="More payments" onPress={() => setLimit(limit + 8)} />}
+  </GlassCard>;
+}
 
 export default function CommitmentDetailsScreen() {
-  const db = useSQLiteContext();
-  const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
-
-  const [commitment, setCommitment] = useState<Commitment | null>(null);
-  const [paymentHistory, setPaymentHistory] = useState<CommitmentPaymentHistoryRow[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  const loadCommitment = useCallback(async () => {
-    try {
-      const [result, payments] = await Promise.all([
-        db.getFirstAsync<Commitment>(
-          `SELECT *
-           FROM financial_commitments
-           WHERE id = ?`,
-          id
-        ),
-        listCommitmentPaymentHistory(db, id),
-      ]);
-      setCommitment(result ?? null);
-      setPaymentHistory(payments);
-    } catch (error) {
-      console.error('Failed to load commitment details:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, [db, id]);
-
-  useFocusEffect(
-    useCallback(() => {
-      loadCommitment();
-    }, [loadCommitment])
-  );
-
-  const formatAmount = (paise: number) =>
-    `₹${(paise / 100).toLocaleString('en-IN', {
-      minimumFractionDigits: 2,
-    })}`;
-
-  if (loading) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator color={COLORS.green} />
+  const db = useSQLiteContext();
+  const { data, failed, refresh } = useAccountRead(useCallback(() => details(db, id), [db, id]));
+  const [task, setTask] = useState<Task>();
+  const [message, setMessage] = useState('');
+  const item = data?.item;
+  const loan = item?.loan;
+  return <GlassScreen>
+    <ScrollView contentContainerStyle={ui.page}>
+      <View style={[ui.row, ui.between]}>
+        <Action light label="‹ Commitments" onPress={() => router.canGoBack() ? router.back() : router.replace('/commitments')} />
+        {item && !failed && <Action light label="Edit details" onPress={() => setTask({ kind: 'edit', item })} />}
       </View>
-    );
-  }
-
-  if (!commitment) {
-    return (
-      <View style={styles.screen}>
-        <Text style={styles.heading}>Commitment not found</Text>
-        <Pressable onPress={() => router.back()} style={styles.button}>
-          <Text style={styles.buttonText}>Go Back</Text>
-        </Pressable>
-      </View>
-    );
-  }
-
-  const loanConfiguration: LoanConfiguration =
-    JSON.parse(commitment.configuration_json || '{}');
-
-  const loan = loanConfiguration.loan;
-
-  console.log('Commitment:', commitment.name);
-  console.log('Active:', commitment.is_active);
-  console.log('Configuration:', commitment.configuration_json);
-  console.log('Loan:', loan);
-
-  const loanSchedule = loan
-    ? generateLoanSchedule({
-        principalPaise: loan.principalPaise,
-        annualInterestRate: loan.annualInterestRate,
-        tenureMonths: loan.tenureMonths,
-        interestMethod: loan.interestMethod,
-      })
-    : [];
-
-  const totalInterestPaise = loanSchedule.reduce(
-    (total, row) => total + row.interestPaise,
-    0
-  );
-
-  return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={styles.scrollContent}
-    >
-      <Pressable onPress={() => router.back()}>
-        <Text style={styles.back}>← Back to commitments</Text>
-      </Pressable>
-
-      <Text style={styles.brand}>FINASTA</Text>
-      <Text style={styles.heading}>{commitment.name}</Text>
-      <Text style={styles.subtitle}>
-        {commitment.commitment_type.replace('_', ' ').toUpperCase()}
-      </Text>
-
-      <View style={styles.amountCard}>
-        <Text style={styles.cardLabel}>Payment amount</Text>
-        <Text style={styles.amount}>
-          {formatAmount(commitment.amount_paise)}
-        </Text>
-        <Text style={styles.frequency}>
-          {commitment.frequency.replace('_', ' ')}
-        </Text>
-      </View>
-
-      {loan && (
-        <View style={styles.detailsCard}>
-          <Text style={styles.sectionTitle}>Loan summary</Text>
-
-          <DetailRow
-            label="Original principal"
-            value={formatAmount(loan.principalPaise)}
-          />
-          <DetailRow
-            label="Outstanding principal"
-            value={formatAmount(loan.outstandingPrincipalPaise)}
-          />
-          <DetailRow
-            label="Annual interest rate"
-            value={`${loan.annualInterestRate}%`}
-          />
-          <DetailRow
-            label="Interest method"
-            value={
-              loan.interestMethod === 'reducing'
-                ? 'Reducing balance'
-                : 'Flat interest'
-            }
-          />
-          <DetailRow
-            label="Loan tenure"
-            value={`${loan.tenureMonths} months`}
-          />
-          <DetailRow
-            label="Calculated total interest"
-            value={formatAmount(totalInterestPaise)}
-          />
-        </View>
-      )}
-
-      {loan && (
-        <View style={styles.detailsCard}>
-          <Text style={styles.sectionTitle}>
-            Repayment schedule
-          </Text>
-
-          {loanSchedule.map((row) => (
-            <View key={row.installment} style={styles.scheduleRow}>
-              <Text style={styles.scheduleTitle}>
-                Installment {row.installment}
-              </Text>
-
-              <DetailRow
-                label="EMI"
-                value={formatAmount(row.emiPaise)}
-              />
-              <DetailRow
-                label="Principal paid"
-                value={formatAmount(row.principalPaidPaise)}
-              />
-              <DetailRow
-                label="Interest"
-                value={formatAmount(row.interestPaise)}
-              />
-              <DetailRow
-                label="Outstanding"
-                value={formatAmount(row.closingPrincipalPaise)}
-              />
-            </View>
-          ))}
-        </View>
-      )}
-
-      {loan && commitment.is_active === 1 && (
-        <Pressable
-          style={styles.button}
-          onPress={() =>
-            router.push(`/commitments/${commitment.id}/payment`)
-          }
-        >
-          <Text style={styles.buttonText}>Record Payment</Text>
-        </Pressable>
-      )}
-
-      <View style={styles.detailsCard}>
-        <Text style={styles.sectionTitle}>Payment history</Text>
-        {paymentHistory.length === 0 ? (
-          <Text style={styles.historyEmpty}>No payments recorded yet.</Text>
-        ) : (
-          paymentHistory.map((payment) => (
-            <View key={payment.id} style={styles.scheduleRow}>
-              <View style={styles.detailRow}>
-                <Text style={styles.scheduleTitle}>
-                  {payment.installment_number
-                    ? `Installment ${payment.installment_number}`
-                    : 'Payment'}
-                </Text>
-                <Text style={styles.detailValue}>
-                  {formatAmount(payment.amount_paise)}
-                </Text>
-              </View>
-              <DetailRow label="Paid on" value={payment.paid_at} />
-              {payment.due_date ? (
-                <DetailRow label="Due date" value={payment.due_date} />
-              ) : null}
-              {payment.installment_number ? (
-                <>
-                  <DetailRow
-                    label="Interest paid"
-                    value={formatAmount(payment.interest_paid_paise)}
-                  />
-                  <DetailRow
-                    label="Principal paid"
-                    value={formatAmount(payment.principal_paid_paise)}
-                  />
-                </>
-              ) : null}
-              {payment.unapplied_paise > 0 ? (
-                <>
-                  <DetailRow
-                    label="Unapplied when recorded"
-                    value={formatAmount(payment.unapplied_paise)}
-                  />
-                  {payment.manually_allocated_paise > 0 ? (
-                    <DetailRow
-                      label="Allocated later"
-                      value={formatAmount(payment.manually_allocated_paise)}
-                    />
-                  ) : null}
-                  <DetailRow
-                    label="Still unallocated"
-                    value={formatAmount(
-                      Math.max(
-                        0,
-                        payment.unapplied_paise - payment.manually_allocated_paise
-                      )
-                    )}
-                  />
-                </>
-              ) : null}
-              {payment.notes ? (
-                <DetailRow label="Notes" value={payment.notes} />
-              ) : null}
-            </View>
-          ))
-        )}
-      </View>
-
-      <View style={styles.detailsCard}>
-        <Text style={styles.sectionTitle}>Commitment details</Text>
-
-        <DetailRow label="Start date" value={commitment.start_date} />
-        <DetailRow
-          label="Next due date"
-          value={commitment.next_due_date ?? 'Not scheduled'}
-        />
-        <DetailRow
-          label="End date"
-          value={commitment.end_date ?? 'Not specified'}
-        />
-        <DetailRow
-          label="Total installments"
-          value={commitment.total_installments?.toString() ?? 'Not specified'}
-        />
-        <DetailRow
-          label="Remaining installments"
-          value={commitment.remaining_installments?.toString() ?? 'Not specified'}
-        />
-        <DetailRow
-          label="Status"
-          value={commitment.is_active ? 'Active' : 'Inactive'}
-        />
-      </View>
+      {!!message && <Text style={ui.success}>{message}</Text>}
+      {!data || !item || failed ? <Loading failed={failed} refresh={refresh} /> : <>
+        <Text style={ui.title} accessibilityRole="header">{item.name}</Text>
+        {!!item.provider && <Text style={ui.body}>{item.provider}</Text>}
+        <FinancialSummaryCard>
+          <View style={[ui.row, ui.between]}>
+            <Text style={ui.body}>{kinds[item.commitment_type]} · {cycles[item.frequency]}</Text>
+            <Tag item={item} />
+          </View>
+          <Text style={ui.total} numberOfLines={1} adjustsFontSizeToFit>{money(item.amount_paise)}</Text>
+          <Text style={ui.body}>Next due · {item.next_due_date || 'Not scheduled'}</Text>
+          <Progress item={item} />
+          <Pair label="Total paid" value={money(item.paid)} />
+          {loan && <Pair label="Outstanding principal" value={money(loan.outstandingPrincipalPaise)} />}
+          {item.active && data.next && <Action label="Record payment"
+            onPress={() => router.push({ pathname: '/commitments/[id]/payment', params: { id, from: 'details' } })} />}
+        </FinancialSummaryCard>
+        {loan && <GlassCard>
+          <Text style={ui.heading}>Loan terms</Text>
+          <Pair label="Original principal" value={money(loan.principalPaise)} />
+          <Pair label="Annual interest" value={loan.annualInterestRate + '% · ' + loan.interestMethod} />
+          <Pair label="Term" value={loan.tenureMonths + ' months'} />
+          <Pair label="Total scheduled" value={money(data.scheduled)} />
+          <Pair label="Scheduled interest" value={money(data.scheduledInterest)} />
+          {item.completed && loan.outstandingPrincipalPaise > 0 && <Text style={ui.error}>
+            Installments are complete. A residual principal balance remains on record.
+          </Text>}
+        </GlassCard>}
+        <History data={data} />
+        {loan && <Schedule data={data} />}
+        <GlassCard>
+          <Text style={ui.heading}>Commitment details</Text>
+          <Pair label="Start" value={item.start_date} />
+          <Pair label="End" value={item.end_date || 'Not set'} />
+          {item.total_installments !== null && <Pair label="Total installments" value={String(item.total_installments)} />}
+          {item.remaining_installments !== null && <Pair label="Remaining installments" value={String(item.remaining_installments)} />}
+          {!!item.description && <Text style={ui.body}>{item.description}</Text>}
+          {!loan && <Text style={ui.meta}>Reminder only. Payment recording requires a tracked EMI loan.</Text>}
+          {!item.completed && <Action light label={item.active ? 'Archive' : 'Restore'}
+            onPress={() => setTask({ kind: 'archive', item })} />}
+        </GlassCard>
+      </>}
     </ScrollView>
-  );
+    {task && <CommitmentSheet task={task} close={() => setTask(undefined)} saved={text => {
+      setTask(undefined); setMessage(text); refresh();
+    }} />}
+  </GlassScreen>;
 }
-
-function DetailRow({ label, value }: { label: string; value: string }) {
-  return (
-    <View style={styles.detailRow}>
-      <Text style={styles.detailLabel}>{label}</Text>
-      <Text style={styles.detailValue}>{value}</Text>
-    </View>
-  );
-}
-
-const styles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-    padding: 24,
-    gap: 12,
-  },
-  scrollContent: {
-    flexGrow: 1,
-    paddingBottom: 30,
-  },
-  center: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: COLORS.background,
-  },
-  back: {
-    color: COLORS.green,
-    fontWeight: '700',
-    marginBottom: 12,
-  },
-  brand: {
-    color: COLORS.green,
-    fontSize: 14,
-    fontWeight: '900',
-    letterSpacing: 2,
-  },
-  heading: {
-    color: COLORS.navy,
-    fontSize: 28,
-    fontWeight: '900',
-  },
-  subtitle: {
-    color: COLORS.muted,
-    fontSize: 13,
-  },
-  amountCard: {
-    backgroundColor: COLORS.navy,
-    padding: 22,
-    borderRadius: 18,
-    marginTop: 12,
-    gap: 8,
-  },
-  cardLabel: {
-    color: '#D5DFDC',
-    fontSize: 13,
-  },
-  amount: {
-    color: COLORS.white,
-    fontSize: 30,
-    fontWeight: '900',
-  },
-  frequency: {
-    color: '#D5DFDC',
-    textTransform: 'capitalize',
-  },
-  detailsCard: {
-    backgroundColor: COLORS.white,
-    padding: 20,
-    borderRadius: 18,
-    gap: 16,
-  },
-  sectionTitle: {
-    color: COLORS.navy,
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  scheduleRow: {
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E5E5E0',
-    gap: 10,
-  },
-  scheduleTitle: {
-    color: COLORS.green,
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  historyEmpty: {
-    color: COLORS.muted,
-  },
-  detailRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  detailLabel: {
-    color: COLORS.muted,
-    flex: 1,
-  },
-  detailValue: {
-    color: COLORS.navy,
-    fontWeight: '700',
-    flex: 1,
-    textAlign: 'right',
-  },
-  button: {
-    backgroundColor: COLORS.green,
-    padding: 14,
-    borderRadius: 10,
-    alignItems: 'center',
-  },
-  buttonText: {
-    color: COLORS.white,
-    fontWeight: '800',
-  },
+const s = StyleSheet.create({
+  section: { gap: 8, borderTopColor: c.border, borderTopWidth: 1, paddingTop: 14 },
 });

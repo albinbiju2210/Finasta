@@ -1,11 +1,35 @@
+import { install } from './ownership';
+import { setState } from '../report-source';
+import { migratePersonal, personalVersion, requirePreview } from './personal';
 
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 export const CURRENT_SCHEMA_VERSION = 6;
 
 export async function initializeDatabase(
-  database: SQLiteDatabase
+  database: SQLiteDatabase,
+  options?: { personal: true }
 ): Promise<void> {
+  if (options?.personal) requirePreview(database);
+  install(database);
+  setState(database, 'starting');
+  try {
+    if (options?.personal) {
+      await database.execAsync('PRAGMA foreign_keys = ON');
+      const existing = await database.getFirstAsync("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1");
+      if (existing) return await migratePersonal(database);
+    }
+    await initializeLegacy(database, options);
+    if (options?.personal) await migratePersonal(database);
+    else setState(database, 6);
+  } catch (error) {
+    setState(database, 'failed');
+    throw error;
+  }
+}
+
+async function initializeLegacy(database: SQLiteDatabase, options?: { personal: true }) {
+  const supported = options?.personal ? personalVersion : CURRENT_SCHEMA_VERSION;
   // Enforce foreign-key relationships.
   await database.execAsync('PRAGMA foreign_keys = ON;');
 
@@ -21,9 +45,9 @@ export async function initializeDatabase(
   const futureSchema = await database.getFirstAsync<{ version: number }>(
     'SELECT MAX(version) AS version FROM schema_migrations'
   );
-  if ((futureSchema?.version ?? 0) > CURRENT_SCHEMA_VERSION) {
+  if ((futureSchema?.version ?? 0) > supported) {
     throw new Error(
-      `This database requires schema version ${futureSchema?.version}; this app supports up to ${CURRENT_SCHEMA_VERSION}. Update FINASTA before opening this data.`
+      `This database requires schema version ${futureSchema?.version}; this app supports up to ${supported}. Update FINASTA before opening this data.`
     );
   }
 

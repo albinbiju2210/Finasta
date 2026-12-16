@@ -86,3 +86,48 @@ test('income target creation validates dates and positive target amounts', async
     }));
   } finally { connection.close(); }
 });
+
+test('annual plans anchored on leap day occur on February 28 in non-leap years', async () => {
+  const { connection, database } = fixture();
+  try {
+    await database.runAsync(
+      `INSERT INTO income_plans VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      'leap-plan', 'Leap day income', 800, 'yearly', '2024-02-29', null, 1
+    );
+    const report = await getIncomeReport(database, '2025-02-28', '2025-02-28');
+    assert.equal(report.months[0].expectedPaise, 100900);
+  } finally { connection.close(); }
+});
+
+test('weekly target windows align to Monday and clip to the configured start date', async () => {
+  const { connection, database } = fixture();
+  try {
+    await createIncomeTarget(database, {
+      name: 'Weekly target', targetAmountPaise: 10000,
+      periodType: 'weekly', startDate: '2025-02-12',
+    });
+    const progress = (await getIncomeTargetProgress(database, '2025-02-15')).find((item) => item.name === 'Weekly target');
+    assert.ok(progress);
+    assert.equal(progress.startDate, '2025-02-12');
+    assert.equal(progress.endDate, '2025-02-16');
+  } finally { connection.close(); }
+});
+
+test('actual historical receipts stay transaction-based when an income plan is deactivated', async () => {
+  const { connection, database } = fixture();
+  try {
+    const before = await getIncomeReport(database, '2025-01-01', '2025-01-31');
+    await database.runAsync("UPDATE income_plans SET is_active = 0 WHERE id = 'monthly-plan'");
+    const after = await getIncomeReport(database, '2025-01-01', '2025-01-31');
+    assert.equal(after.actualPaise, before.actualPaise);
+    assert.notEqual(after.expectedPaise, before.expectedPaise);
+  } finally { connection.close(); }
+});
+
+test('reporting rejects invalid or excessive date ranges', async () => {
+  const { connection, database } = fixture();
+  try {
+    await assert.rejects(getIncomeReport(database, '2025-02-30', '2025-03-01'), /valid income reporting date range/);
+    await assert.rejects(getIncomeReport(database, '2025-01-01', '2036-01-01'), /cannot exceed 120 months/);
+  } finally { connection.close(); }
+});
