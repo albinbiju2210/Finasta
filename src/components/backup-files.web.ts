@@ -1,12 +1,15 @@
+import type { Mark } from '../core/backup-progress';
 import { maximumBytes } from '../core/recovery';
 export const available = true;
 
-export async function writeCopy(text:string,name:string) {
+export async function writeCopy(text:string,name:string, mark?:Mark) {
+  mark?.('download');
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([text], {type:'application/json'}));
   link.download = name;
   setTimeout(() => URL.revokeObjectURL(link.href),30000);
   link.click();
+  mark?.('download requested');
   return 'Download requested. Verify the file in Downloads · ' + name;
 }
 export function chooseCopy() {

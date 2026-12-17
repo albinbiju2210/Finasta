@@ -1,0 +1,12 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'local.finasta.kdf'
+version = '1.0.0'
+android { namespace 'local.finasta.kdf' }
+
+dependencies {
+  implementation 'org.bouncycastle:bcprov-jdk18on:1.79'
+}

@@ -25,15 +25,20 @@ function adapter(file) {
 }
 
 test('Android export waits for completed write and rejects failed or mismatched readback', async () => {
-  let stored = '';
-  const file = { name: 'fixture.json', text: async () => stored,
+  let stored = '', removed = 0;
+  const file = { name: 'fixture.json', text: async () => stored, delete: () => { removed++; stored = ''; },
     write: async text => { await new Promise(resolve => setImmediate(resolve)); stored = text; } };
   const api = adapter(file);
   assert.match(await api.writeCopy('test',file.name), /saved and verified/);
+  assert.equal(removed,0);
   file.write = async () => { throw Error('full'); };
   await assert.rejects(api.writeCopy('test',file.name), /full/);
   file.write = async () => {};
+  assert.equal(removed,1);
   await assert.rejects(api.writeCopy('different',file.name), /Could not verify/);
+  assert.equal(removed,2);
+  file.delete=()=>{throw Error('unavailable');};
+  await assert.rejects(api.writeCopy('different',file.name), /incomplete export/);
 });
 
 test('Android preview distinguishes a JSON filename from an opaque provider ID', async () => {

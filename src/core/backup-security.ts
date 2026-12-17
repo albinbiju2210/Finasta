@@ -1,5 +1,6 @@
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { scryptAsync } from '@noble/hashes/scrypt.js';
+import { deriveBytes } from './kdf';
+import type { Mark } from './backup-progress';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { maximumBytes } from './recovery';
 
@@ -16,27 +17,34 @@ function checkPassword(password:string) {
 
 async function derive(password:string,salt:string) {
   const secret=utf8(password);
-  try { return await scryptAsync(secret,hexToBytes(salt),parameters); }
+  try { return await deriveBytes(secret,hexToBytes(salt),parameters); }
   finally { secret.fill(0); }
 }
 
 export async function seal(text:string,password:string,confirmation:string,
-  random:(length:number)=>Promise<Uint8Array>) {
+  random:(length:number)=>Promise<Uint8Array>,mark?:Mark) {
   checkPassword(password);
   if(password!==confirmation) throw Error('Backup passwords do not match.');
+  mark?.('randomness');
   const salt=bytesToHex(await random(16)),nonce=bytesToHex(await random(24));
   if(salt.length!==32 || nonce.length!==48) throw Error('Backup randomness unavailable.');
   const header={...format,salt,nonce};
+  mark?.('key derivation');
   const key=await derive(password,salt);
-  const plain=utf8(text);
+  let plain;
   try {
+    mark?.('key ready');
+    mark?.('encryption');
+    plain=utf8(text);
     if(plain.length>maximumBytes) throw Error('Backup exceeds the supported size.');
     const cipher=xchacha20poly1305(key,hexToBytes(nonce),utf8(JSON.stringify(header)));
-    return JSON.stringify({header,ciphertext:bytesToHex(cipher.encrypt(plain))});
-  } finally { key.fill(0); plain.fill(0); }
+    const result=JSON.stringify({header,ciphertext:bytesToHex(cipher.encrypt(plain))});
+    mark?.('encryption complete');
+    return result;
+  } finally { key.fill(0); plain?.fill(0); }
 }
 
-export async function unseal(text:string,password:string) {
+export async function unseal(text:string,password:string,mark?:Mark) {
   if(text.length>maxFileBytes) throw Error('Backup exceeds the supported size.');
   let obj;
   try { obj=JSON.parse(text); } catch { throw Error('Backup file is damaged.'); }
@@ -52,12 +60,22 @@ export async function unseal(text:string,password:string) {
      obj.ciphertext.length<32||obj.ciphertext.length%2||/[^a-f0-9]/.test(obj.ciphertext))
     throw Error('Backup header or encrypted payload is damaged or unsupported.');
   if(!password || password.length>256) throw Error('Backup password required for this encrypted file.');
+  mark?.('key derivation');
   const key=await derive(password,h.salt);
   try {
+    mark?.('key ready');
+    mark?.('decryption');
     const cipher=xchacha20poly1305(key,hexToBytes(h.nonce),utf8(JSON.stringify(h)));
     const plain=cipher.decrypt(hexToBytes(obj.ciphertext));
-    try {return {text:new TextDecoder().decode(plain),legacy:false};}
+    try {
+      const result={text:new TextDecoder().decode(plain),legacy:false};
+      mark?.('decryption complete');
+      return result;
+    }
     finally {plain.fill(0);}
-  } catch { throw Error(damaged); }
+  } catch (error) {
+    if(error instanceof Error && error.message==='Backup canceled.') throw error;
+    throw Error(damaged);
+  }
   finally {key.fill(0);}
 }

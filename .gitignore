@@ -49,3 +49,5 @@ finasta.db-*
 *.pfx
 /FINASTA-Milestone-3-Release/*.apk
 /FINASTA-Milestone-3-Release/*.aab
+/FINASTA-Milestone-3.2-Completion/*.apk
+/FINASTA-Milestone-3.2-Completion/*.aab

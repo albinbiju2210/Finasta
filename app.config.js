@@ -3,7 +3,7 @@
 module.exports = ({ config }) => {
   const android = { ...config.android, allowBackup: false };
   if (process.env.FINASTA_OFFLINE_RELEASE === '1') {
-    if (!android.package) throw new Error('Set an approved Android package in the release workspace.');
+    if (!android.package && !process.env.FINASTA_PRODUCTION_PACKAGE) throw new Error('Set an approved Android package in the release workspace.');
     android.blockedPermissions = [...new Set([
       ...(android.blockedPermissions ?? []),
       'android.permission.INTERNET',
@@ -14,5 +14,14 @@ module.exports = ({ config }) => {
       'android.permission.VIBRATE',
     ])];
   }
-  return { ...config, android };
+  const production = process.env.FINASTA_PRODUCTION_PACKAGE;
+  if (production) {
+    if (!/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(production) ||
+        production.startsWith('local.') || (android.package && android.package !== production)) {
+      throw new Error('Invalid or conflicting production identity.');
+    }
+    if (process.env.FINASTA_OFFLINE_RELEASE !== '1') throw new Error('Production requires the offline profile.');
+    android.package = production;
+  }
+  return { ...config, name:production ? 'FINASTA' : config.name, android };
 };

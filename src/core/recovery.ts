@@ -1,4 +1,5 @@
 import type { SQLiteDatabase as DB } from 'expo-sqlite';
+import type { Mark } from './backup-progress';
 import { sha256 } from 'js-sha256';
 import { validateLedger } from './database/personal';
 import { transaction, root } from './database/ownership';
@@ -48,13 +49,18 @@ async function snapshot(db: DB) {
   return tables;
 }
 
-export async function exportBackup(db: DB, version:string) {
+export async function exportBackup(db: DB, version:string, mark?:Mark) {
+  mark?.('snapshot');
   const tables = await transaction(db,snapshot);
+  mark?.('snapshot complete');
+  mark?.('serialization');
   const image: Image = {format:1,product:'FINASTA',schema:8,version,
     created:new Date().toISOString(),counts:tables.map(t=>t.rows.length),tables};
   const payload = JSON.stringify(image);
-  const text = JSON.stringify({sha256:sha256(payload),image});
+  // Embed the exact bytes we hashed without walking the ledger twice.
+  const text = '{"sha256":"' + sha256(payload) + '","image":' + payload + '}';
   if (new TextEncoder().encode(text).length > maximumBytes) throw Error('Backup exceeds the 32 MiB export limit. No partial file was created.');
+  mark?.('serialization complete');
   return text;
 }
 
@@ -73,7 +79,8 @@ function decode(text: string): Image {
 
 // DDL is transactional in SQLite. Recreate only the locally validated guards.
 // Deferred keys permit the request/operation cycles. No FK switch or file swap.
-async function replace(tx: DB, image: Image) {
+async function replace(tx: DB, image: Image, mark?:Mark) {
+  mark?.('database preparation');
   await validateLedger(tx);
   const schema = await catalogue(tx);
   if(image.schema===7) {
@@ -92,31 +99,58 @@ async function replace(tx: DB, image: Image) {
   }
   const triggers = await tx.getAllAsync<{name:string;sql:string}>(
     "SELECT name,sql FROM sqlite_master WHERE type='trigger' ORDER BY rowid");
+  mark?.('replacement');
   await tx.execAsync('PRAGMA defer_foreign_keys=ON');
   for (const t of triggers) await tx.execAsync('DROP TRIGGER ' + quote(t.name));
   for (const {name} of schema) await tx.execAsync('DELETE FROM ' + quote(name));
   for (const [i,{name,columns}] of schema.entries()) {
     // AUTOINCREMENT populates sqlite_sequence during personal request insertion.
     if (name === 'sqlite_sequence') await tx.execAsync('DELETE FROM sqlite_sequence');
-    const sql = `INSERT INTO ${quote(name)} (${columns.map(quote).join(',')}) VALUES (${columns.map(()=>'?').join(',')})`;
-    for (const row of image.tables[i].rows) await tx.runAsync(sql,...row);
+    // Preserve rowid order and stay below the legacy 999-variable limit.
+    const prefix = `INSERT INTO ${quote(name)} (${columns.map(quote).join(',')}) VALUES `;
+    const tuple = '(' + columns.map(()=>'?').join(',') + ')';
+    const size = Math.max(1,Math.floor(800/columns.length));
+    const rows = image.tables[i].rows;
+    for (let offset=0;offset<rows.length;offset+=size) {
+      const batch=rows.slice(offset,offset+size);
+      await tx.runAsync(prefix+Array(batch.length).fill(tuple).join(','),...batch.flat());
+    }
   }
   for (const t of triggers) await tx.execAsync(t.sql);
-  requireValid(JSON.stringify(await snapshot(tx)) === JSON.stringify(image.tables));
+  mark?.('post-restore verification');
+  const verified=await snapshot(tx);
+  requireValid(verified.length===image.tables.length);
+  for(const [i,t] of verified.entries()){
+    const expected=image.tables[i];
+    requireValid(t.name===expected.name && t.rows.length===expected.rows.length &&
+      JSON.stringify(t.columns)===JSON.stringify(expected.columns));
+    for(const [j,row] of t.rows.entries()){
+      requireValid(row.every((value,k)=>value===expected.rows[j][k]));
+    }
+  }
+  mark?.('verification complete');
 }
 
-export async function inspectBackup(text:string, scratch:DB) {
+async function validatedImage(text:string, scratch:DB, mark?:Mark) {
+  mark?.('validation');
   const image = decode(text);
   requireValid(scratch.databasePath === undefined || scratch.databasePath === ':memory:');
-  await transaction(scratch, tx => replace(tx,image));
+  await transaction(scratch, tx => replace(tx,image,mark));
+  return image;
+}
+
+export async function inspectBackup(text:string, scratch:DB, mark?:Mark) {
+  const image = await validatedImage(text,scratch,mark);
   const count = (name:string) => image.tables.find(t => t.name === name)!.rows.length;
   return { created:image.created, version:image.version, schema:image.schema, accounts:count('accounts'),
     transactions:count('transactions'), transfers:count('account_transfers'), digest:sha256(text) };
 }
 
-export async function restoreBackup(db: DB, text:string, scratch: DB, approvedDigest:string) {
+export async function restoreBackup(db: DB, text:string, scratch: DB, approvedDigest:string, mark?:Mark) {
   requireValid(root(db) !== root(scratch) && sha256(text) === approvedDigest);
-  await inspectBackup(text,scratch);
-  const image = decode(text);
-  await transaction(db, tx => replace(tx,image));
+  const image = await validatedImage(text,scratch,mark);
+  // Scratch verification already applied the v7 marker and empty card table.
+  // Use those exact verified rows in the destination.
+  image.schema = 8;
+  await transaction(db, tx => replace(tx,image,mark));
 }

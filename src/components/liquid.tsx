@@ -51,6 +51,10 @@ const styles = StyleSheet.create({
   segment: { borderTopColor: liquid.reflection },
   film: { ...StyleSheet.absoluteFill, borderWidth: 1, borderColor: liquid.keyline,
     borderBottomColor: liquid.reflection, borderRightColor: liquid.reflection,
-    backgroundImage: 'linear-gradient(148deg, rgba(255,255,255,0.44), transparent 58%, rgba(255,255,255,0.24))',
+    // Keep Android gradient stops in the same RGB space. Transparent black
+    // can darken the white film when native gradients interpolate the stops.
+    backgroundImage: Platform.OS === 'android'
+      ? 'linear-gradient(148deg, rgba(255,255,255,0.44), rgba(255,255,255,0.04) 58%, rgba(255,255,255,0.24))'
+      : 'linear-gradient(148deg, rgba(255,255,255,0.44), transparent 58%, rgba(255,255,255,0.24))',
     boxShadow: 'inset 3px 5px 10px rgba(0,0,0,0.12), inset -3px -4px 9px rgba(255,255,255,0.85)' },
 });

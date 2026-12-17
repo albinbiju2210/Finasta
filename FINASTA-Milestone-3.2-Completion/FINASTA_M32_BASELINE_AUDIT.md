@@ -1,0 +1,5 @@
+# Milestone 3.2 baseline
+
+C:/Projects/Finasta on main tracked origin/main. GitHub and the clean checkout matched 752a7d18924a8c56d287924aa61abd1d958836ab. Compared 173 inputs including sources, assets, tests, scripts and package configuration against the isolated build copy. Read the M2 and M3 evidence including the physical checkpoint. No production keystore configured in project or signing environment. No native directory in Git. Android code 2, version 1.0.0, template artwork, light theme only, no production package specified.
+
+The Motorola was absent from the opening ADB inventory. Previous evidence is specific to the M3 APK. Empty 12,504-byte export took over two minutes before directory selection. Export snapshot, serialization, scratch replacement and verification, JS scrypt and encryption all ran before the picker, with no timing separation. Directory creation and actual writing occurred afterward. There was no export temp file. Restore inserted one row per SQLite call. Native glass used transparent black in a white gradient plus inset shadows over Android blur. No production database inspected.
