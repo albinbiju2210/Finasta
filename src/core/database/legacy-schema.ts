@@ -7,7 +7,8 @@ export const versions = [
   "manual_commitment_payment_allocations",
   "account_transfers",
   "account_archival",
-  "personal_debts_receivables_ledger"
+  "personal_debts_receivables_ledger",
+  "card_liabilities"
 ];
 export const legacy: Record<string,string> = {
   "schema_migrations": "CREATE TABLE schema_migrations ( version INTEGER PRIMARY KEY NOT NULL, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP )",

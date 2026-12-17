@@ -272,7 +272,7 @@ async function getPeriodExpenses(
   period: BudgetPeriod
 ): Promise<ExpenseRow[]> {
   const source = await reportSource(database);
-  const ledger = source === 'personal_report_entries';
+  const ledger = source === 'card_report_entries';
   // Each budget freezes attribution independently. Only interest arriving after
   // its period closed moves to the local posting day for this budget.
   return database.getAllAsync<ExpenseRow>(

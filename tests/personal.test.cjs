@@ -56,7 +56,7 @@ test('v6 upgrade rolls back DDL and marker, retries, preserves legacy and refuse
   await assert.rejects(checkKeys(db),/Foreign keys/);
   await init(db);
   await init(db);
-  assert.equal(await count(db,'schema_migrations'),7);
+  assert.equal(await count(db,'schema_migrations'),8);
   assert.deepEqual(await db.getAllAsync('SELECT * FROM transactions'),old);
   assert.equal((await monthly(db,'2020-01-01',now)).incomePaise,321);
   assert.equal(await count(db,'personal_operations'),0);

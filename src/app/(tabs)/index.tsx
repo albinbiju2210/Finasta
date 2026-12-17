@@ -121,6 +121,7 @@ function Dashboard({ onRetry }: { onRetry: () => void }) {
   const { width, fontScale } = useWindowDimensions();
   const database = useSQLiteContext();
 
+  const [cards,setCards]=useState<string[]>([]);
   const [balance, setBalance] = useState(0);
   const [months, setMonths] = useState<Month[]>([]);
   const [historyFailed, setHistoryFailed] = useState(false);
@@ -161,6 +162,8 @@ function Dashboard({ onRetry }: { onRetry: () => void }) {
 
         if (active) {
           setBalance(availableBalancePaise);
+          setCards(accountBalances.filter(a=>a.type==='credit').map(a=>a.name+' · '+
+            (a.liability_paise==null?'Outstanding unknown':(a.liability_paise<0?'Issuer credit ':'Due ')+money(Math.abs(a.liability_paise)))));
           const current = { start: new Date(now.getFullYear(), now.getMonth(), 1), ...overview };
           setMonths([current]);
           setHighlights(dashboardHighlights);
@@ -264,6 +267,7 @@ function Dashboard({ onRetry }: { onRetry: () => void }) {
             </Pressable>
           </PageHeader>
           <Text numberOfLines={1} adjustsFontSizeToFit style={styles.balance}>{money(balance)}</Text>
+          {cards.map((label,i)=><Text key={i} style={styles.heroLabel}>{label}</Text>)}
           <Text style={styles.heroLabel}>Cash, bank and wallet accounts</Text>
           <View style={[styles.row, styles.divider]}>
             <Text style={styles.heroLabel}>Net this month</Text>

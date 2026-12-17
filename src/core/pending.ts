@@ -60,7 +60,7 @@ export async function pending(db: DB) {
 }
 
 export async function reserve(db: DB, command: Command) {
-  if (await reportSource(db)!=='personal_report_entries') throw new Error('Ledger unavailable.');
+  if (await reportSource(db)!=='card_report_entries') throw new Error('Ledger unavailable.');
   const identity=JSON.stringify(prepareCommand(command));
   await statement(db,`INSERT INTO personal_pending(slot,id,command,identity_json)
     VALUES(1,?,?,?) ON CONFLICT(slot) DO NOTHING`,command.key,JSON.stringify(command),identity);

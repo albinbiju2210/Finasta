@@ -17,7 +17,7 @@ export function chooseCopy() {
     input.onchange = () => {
       const file = input.files?.[0];
       if (!file) return resolve(null);
-      if (file.size > maximumBytes) return reject(Error('This file exceeds 32 MiB.'));
+      if (file.size > 2*maximumBytes+1024) return reject(Error('This file exceeds the backup size limit.'));
       file.text().then(text => resolve({name:file.name,text}),reject);
     };
     input.click();

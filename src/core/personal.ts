@@ -1,5 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
-import { exclusive } from './database/ownership';
+import { verifyPostedBalances } from './account-balances';
+import { transaction } from './database/ownership';
 import { checkKeys } from './database/personal';
 import { personalEnabled, reportSource } from './report-source';
 
@@ -81,7 +82,7 @@ export async function post(db: SQLiteDatabase, c: Command) {
   const row = prepareCommand(c);
   const keys = Object.keys(row) as (keyof typeof row)[];
   if (!personalEnabled(db)) throw new Error("Personal ledger is not initialized.");
-  return exclusive(db, async () => {
+  return transaction(db, async db => {
     await checkKeys(db);
     await reportSource(db);
     const replay = async () => {
@@ -101,6 +102,7 @@ export async function post(db: SQLiteDatabase, c: Command) {
         if (!await replay()) throw cause;
       }
     }
+    await verifyPostedBalances(db);
     return row.agreement_id;
   });
 }

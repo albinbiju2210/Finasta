@@ -138,7 +138,7 @@ export function Categories({ report }: { report: Report }) {
       <GlassChoice label="Expenses" selected={kind === 'expense'} onPress={() => choose('expense')} />
       <GlassChoice label="Income" selected={kind === 'income'} onPress={() => choose('income')} />
     </GlassGroup>
-    {adjusted && <Text style={ui.meta}>Negative amounts reflect interest corrections. Shares are hidden for net credits.</Text>}
+    {adjusted && <Text style={ui.meta}>Negative amounts include refunds and corrections. Shares are hidden for net credits.</Text>}
     <Row label="Range total" value={money(total)} />
     {report.span.previous && <Text style={ui.meta}>Changes vs {dates(report.span.previous)}</Text>}
     <Page key={kind} items={groups} empty="No matching transactions." render={item => {
@@ -163,7 +163,8 @@ export function Accounts({ report, data }: { report: Report; data: Snapshot }) {
         const n = a.current_balance_paise;
         const flow = report.current.accounts.get(a.id);
         return <View key={a.id} style={[ui.group, { paddingVertical: 6 }]}>
-          <Row label={a.name + (a.archived_at ? ' · archived' : '')} value={money(n)} />
+          <Row label={a.name + (a.archived_at ? ' · archived' : '')} value={a.type==='credit' && a.liability_paise!=null
+            ? (a.liability_paise<0?'Issuer credit ':'Outstanding ')+money(Math.abs(a.liability_paise)) : money(n)} />
           {n !== null && n > 0 && <>
             <Bar fraction={share(n, data.positive)} />
             <Text style={ui.meta}>{percent(n, data.positive)} of positive balances</Text>

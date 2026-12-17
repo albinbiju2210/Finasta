@@ -180,7 +180,7 @@ export default function TransfersScreen() {
         <PageHeader leading={<Text accessibilityRole="header" style={styles.title}>Transfers</Text>}>
           <Action light label="‹ Back" onPress={() => router.canGoBack() ? router.back() : router.replace('/accounts')} />
         </PageHeader>
-        <Text style={styles.subtitle}>Move money between your accounts. Transfers do not count as income or spending. Card settlements are unavailable. Do not enter them as expenses.</Text>
+        <Text style={styles.subtitle}>Move money between your accounts. Transfers do not count as income or spending. Pay a card from its details in Accounts. Do not enter them as expenses.</Text>
 
         <View style={styles.card}>
           <Lens layer="trend" />

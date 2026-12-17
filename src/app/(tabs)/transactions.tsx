@@ -34,7 +34,7 @@ function Row({ item, open }: { item: Entry; open: () => void }) {
       </View>
       <View style={s.amount}>
         <Text style={[ui.name, income ? s.positive : s.negative]}>{income ? '+' : '−'}{money(item.amount_paise)}</Text>
-        <Text style={ui.meta}>{item.personal_label ? 'Personal' : income ? 'Income' : 'Expense'}</Text>
+        <Text style={ui.meta}>{item.card_kind ? 'Card · '+item.card_kind : item.personal_label ? 'Personal' : income ? 'Income' : 'Expense'}</Text>
         {item.amount_paise !== item.reported_paise && item.payment_count <= 1 &&
           <Text style={ui.meta}>Reported {money(item.reported_paise)}</Text>}
       </View>

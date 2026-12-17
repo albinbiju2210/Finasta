@@ -178,13 +178,19 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
               </> : selection}
               {data.accounts.some(a => a.id === draft.account && a.type === 'credit') && type === 'income' &&
                 <Text style={ui.body}>Credit account income records are excluded from reported income.</Text>}
-              <Text style={ui.meta}>Card purchases count as spending. Do not enter a card payment as another expense. Card settlements are unavailable. Use this form for income and purchases. Record transfers and commitment payments in their own screens. Use Debts & Receivables for personal borrowing and lending.</Text>
+              <Text style={ui.meta}>Card purchases count as spending. Do not enter a card payment as another expense. Pay or refund a card in Accounts. Use this form for income and purchases. Record transfers and commitment payments in their own screens. Use Debts & Receivables for personal borrowing and lending.</Text>
             </> : entry && <>
               <Text style={ui.title}>{money(entry.amount_paise)}</Text>
               <Text style={ui.heading}>{entry.description}</Text>
-              <Text style={ui.body}>{entry.personal_label ?? (entry.type === 'income' ? 'Income' : 'Expense')} · {entry.category_name ?? 'Uncategorised'}</Text>
+              <Text style={ui.body}>{entry.card_kind ?? entry.personal_label ?? (entry.type === 'income' ? 'Income' : 'Expense')} · {entry.category_name ?? 'Uncategorised'}</Text>
               <Text style={ui.body}>{entry.account_name}{entry.archived_at ? ' · archived' : ''} · {entry.occurred_at.slice(0, 10)}</Text>
-              {entry.personal_label ? <>
+              {entry.card_kind ? <>
+                <Text style={ui.body}>Card {entry.card_kind} · Spending impact {money(entry.reported_paise)}</Text>
+                <Action label="View card history" light onPress={() => {
+                  dismiss();
+                  router.push({pathname:'/accounts/[id]',params:{id:entry.account_id}});
+                }} />
+              </> : entry.personal_label ? <>
                 <Text style={ui.body}>Principal {money(entry.principal!)} · Interest {money(entry.interest!)}</Text>
                 <Text style={ui.meta}>Reported {entry.interest_type} · {money(entry.reported_paise)}</Text>
                 <Action light label="View agreement" onPress={() => {

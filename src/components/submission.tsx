@@ -5,15 +5,15 @@ import { acknowledgeSubmission, commitOnce, outstanding, reserve, type Submissio
 import { lockedSpending } from '../core/closed-spending';
 import { Action, money, ui } from './account-ui';
 
-export function useSubmission(kind: Submission['kind'], onPosted: () => void, onDone?: () => void) {
+export function useSubmission(kind: Submission['kind'], onPosted: () => void, onDone?: () => void,card?:string) {
   const db = useSQLiteContext();
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [busy,setBusy] = useState(true);
   const [error,setError] = useState('');
   const lock = useRef(false);
   const refresh = useCallback(async () => {
-    setTicket(await outstanding(db, kind));
-  }, [db,kind]);
+    setTicket(await outstanding(db, kind,card));
+  }, [db,kind,card]);
   const run = useCallback(async (work: () => Promise<void>) => {
     if (lock.current) return;
     lock.current = true;
@@ -22,7 +22,7 @@ export function useSubmission(kind: Submission['kind'], onPosted: () => void, on
     try {
       await work();
     } catch (cause) {
-      setError(cause instanceof Error && (cause.message === lockedSpending || /balance exceeds|archived account/i.test(cause.message)) ? cause.message :
+      setError(cause instanceof Error && (cause.message === lockedSpending || /^Card |balance exceeds|archived account/i.test(cause.message)) ? cause.message :
         'Save status needs review. Check the receipt or reopen before retrying.');
       try { await refresh(); } catch { /* The reservation also guards the next attempt. */ }
     } finally {

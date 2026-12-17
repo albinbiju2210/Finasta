@@ -6,9 +6,9 @@ import { getAccountBalances, getAvailableBalancePaise } from './account-balances
 
 type Value = string | number | null;
 type Table = { name: string; columns: string[]; rows: Value[][] };
-type Image = { format: 1; product: 'FINASTA'; schema: 7; version: string; created: string; counts:number[]; tables: Table[] };
+type Image = { format: 1; product: 'FINASTA'; schema: 7|8; version: string; created: string; counts:number[]; tables: Table[] };
 export const maximumBytes = 32 * 1024 * 1024;
-const invalid = () => new Error('Incomplete, damaged or incompatible FINASTA backup. Choose a complete v7 backup.');
+const invalid = () => new Error('Incomplete, damaged or incompatible FINASTA backup. Choose a complete v7 or v8 backup.');
 function requireValid(value: unknown): asserts value {
   if (!value) throw invalid();
 }
@@ -50,7 +50,7 @@ async function snapshot(db: DB) {
 
 export async function exportBackup(db: DB, version:string) {
   const tables = await transaction(db,snapshot);
-  const image: Image = {format:1,product:'FINASTA',schema:7,version,
+  const image: Image = {format:1,product:'FINASTA',schema:8,version,
     created:new Date().toISOString(),counts:tables.map(t=>t.rows.length),tables};
   const payload = JSON.stringify(image);
   const text = JSON.stringify({sha256:sha256(payload),image});
@@ -62,7 +62,7 @@ function decode(text: string): Image {
   try {
     requireValid(text.length <= maximumBytes && new TextEncoder().encode(text).length <= maximumBytes);
     const {image,sha256:check} = JSON.parse(text);
-    requireValid(image?.product === 'FINASTA' && image.format === 1 && image.schema === 7 &&
+    requireValid(image?.product === 'FINASTA' && image.format === 1 && [7,8].includes(image.schema) &&
       typeof image.version === 'string' && image.version.length > 0 && image.version.length < 80 &&
       typeof image.created === 'string' && new Date(image.created).toISOString() === image.created &&
       Array.isArray(image.tables) && Array.isArray(image.counts) && image.counts.length === image.tables.length &&
@@ -76,6 +76,14 @@ function decode(text: string): Image {
 async function replace(tx: DB, image: Image) {
   await validateLedger(tx);
   const schema = await catalogue(tx);
+  if(image.schema===7) {
+    // A verified pre-card image gains only an empty journal and a migration marker.
+    const i=schema.findIndex(t=>t.name==='card_events');
+    const history=image.tables.find(t=>t.name==='schema_migrations');
+    requireValid(i>=0 && history?.rows.length===7 && !image.tables.some(t=>t.name==='card_events'));
+    image.tables.splice(i,0,{...schema[i],rows:[]});
+    history.rows.push([8,8,'card_liabilities',new Date().toISOString().slice(0,19).replace('T',' ')]);
+  }
   requireValid(image.tables.length === schema.length);
   for (const [i,{name,columns}] of schema.entries()) {
     const data = image.tables[i];

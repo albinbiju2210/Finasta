@@ -13,7 +13,7 @@ async function rejectRow(db: DB, label: string, sql: string) {
   if (row) throw new Error(label + ' · ' + row.id);
 }
 
-export async function checkLegacy(db: DB, expected: 6|7) {
+export async function checkLegacy(db: DB, expected: 6|7|8) {
   const objects = await definitions(db);
   for (const [key,sql] of Object.entries(legacy)) {
     if (objects.get(key) !== sql) throw new Error('Missing or modified v6 definition: ' + key);
@@ -27,7 +27,7 @@ export async function checkLegacy(db: DB, expected: 6|7) {
     throw new Error('Unexpected personal schema on v6.');
   }
   for (const key of objects.keys()) {
-    if (key !== 'android_metadata' && !Object.hasOwn(legacy, key) && !key.startsWith('personal_')) {
+    if (key !== 'android_metadata' && !Object.hasOwn(legacy, key) && !key.startsWith('personal_') && !(expected===8 && key.startsWith('card_'))) {
       throw new Error('Unexpected schema object: ' + key);
     }
   }
@@ -95,7 +95,7 @@ export async function inspectLedger(db: DB, ddl: string) {
     if (objects.get(key)!==normalize(sql.trim().replace(/;$/,''))) throw new Error('Modified definition: '+key);
   }
   for (const key of objects.keys()) {
-    if (key.startsWith('personal_') && !expected.has(key)) throw new Error('Unexpected personal definition: '+key);
+    if ((key.startsWith('personal_') || key.startsWith('card_')) && !expected.has(key)) throw new Error('Unexpected personal definition: '+key);
   }
   await rejectRow(db,'Invalid late interest relationship',`SELECT l.transaction_id id FROM personal_late_interest l
     LEFT JOIN personal_postings o ON o.transaction_id=l.transaction_id JOIN budget_periods p ON p.id=l.period_id
@@ -143,7 +143,7 @@ export async function inspectLedger(db: DB, ddl: string) {
 // A schema change after initialization invalidates the attestation.
 const verified = new WeakMap<DB,{version:number;definitions:string}>();
 async function identity(db: DB) {
-  return JSON.stringify(await db.getAllAsync("SELECT name,sql FROM sqlite_master WHERE name GLOB 'personal_*' ORDER BY name"));
+  return JSON.stringify(await db.getAllAsync("SELECT name,sql FROM sqlite_master WHERE name GLOB 'personal_*' OR name GLOB 'card_*' ORDER BY name"));
 }
 export async function verifyBacking(db: DB, remember = true) {
   const value=(await db.getFirstAsync<{schema_version:number}>('PRAGMA schema_version'))?.schema_version;

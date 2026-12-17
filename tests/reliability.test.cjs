@@ -116,7 +116,7 @@ test('closed spending, EMI and later allocations locked without changing rollove
   await createTransaction(db,{...entry.input,occurredAt:'2020-02-05T12:00:00'});
 });
 
-test('full v7 restore, rollback, tampering, incompatible metadata and exact replay',async t=>{
+test('full v8 restore, rollback, tampering, incompatible metadata and exact replay',async t=>{
   const db=await setup(t),scratch=await setup(t),target=await setup(t);
   await post(db,open());
   await post(db,pay('P',1,5000,20));

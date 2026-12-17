@@ -1,11 +1,14 @@
 import Constants from 'expo-constants';
 import { openDatabaseAsync, useSQLiteContext, type SQLiteDatabase } from 'expo-sqlite';
-import { createContext, useContext, useRef, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { createContext, useCallback, useContext, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Text, View } from 'react-native';
 import { initializeDatabase } from '../core/database';
 import { exportBackup, inspectBackup, restoreBackup } from '../core/recovery';
 import { Action, ui } from './account-ui';
-import { GlassCard } from './glass';
+import { getRandomBytesAsync } from 'expo-crypto';
+import { seal, unseal } from '../core/backup-security';
+import { GlassCard, GlassInput } from './glass';
 import { available, chooseCopy, writeCopy } from './backup-files';
 
 export const AfterRestore = createContext<() => void>(() => {});
@@ -26,8 +29,15 @@ export function RecoveryPanel() {
   const reset = useContext(AfterRestore);
   const [preview,setPreview] = useState<Preview>();
   const [notice,setNotice] = useState('');
+  const [password,setPassword]=useState('');
+  const [confirmation,setConfirmation]=useState('');
   const [busy,setBusy] = useState(false);
   const lock = useRef(false);
+  useFocusEffect(useCallback(()=>()=>{
+    setPassword('');
+    setConfirmation('');
+    setPreview(undefined);
+  },[]));
   if (!available) return null;
   async function run(task:()=>Promise<void>) {
     if (lock.current) return;
@@ -37,9 +47,11 @@ export function RecoveryPanel() {
     try { await task(); }
     catch (error) {
       const reason = error instanceof Error ? error.message : '';
-      setNotice(/^(Choose a local|This file exceeds|Backup exceeds|Incomplete, damaged|Could not verify)/.test(reason)
+      setNotice(/^(Backup |Choose a local|This file exceeds|Backup exceeds|Incomplete, damaged|Could not verify)/.test(reason)
         ? reason : 'Operation canceled or failed. Check file access, storage space and backup compatibility. Reopen FINASTA to check status before retrying.');
     } finally {
+      setPassword('');
+      setConfirmation('');
       lock.current = false;
       setBusy(false);
     }
@@ -48,18 +60,20 @@ export function RecoveryPanel() {
     const version = Constants.expoConfig?.version ?? 'unknown';
     const text = await exportBackup(db,version);
     const meta = await isolated(scratch => inspectBackup(text,scratch));
-    const message = await writeCopy(text,'FINASTA-' + meta.created.replace(/[:.]/g,'-') + '.json');
-    setNotice(message + ' · ' + meta.created + ' · app ' + version + ' · schema v7 · ' + new TextEncoder().encode(text).length + ' bytes');
+    const encrypted=await seal(text,password,confirmation,getRandomBytesAsync);
+    const message = await writeCopy(encrypted,'FINASTA-' + meta.created.replace(/[:.]/g,'-') + '.json');
+    setNotice(message + ' · ' + meta.created + ' · app ' + version + ' · schema v8 · ' + encrypted.length + ' bytes');
   }
   async function select() {
     const file = await chooseCopy();
     if (!file) return setNotice('No backup selected.');
-    const meta = await isolated(scratch => inspectBackup(file.text,scratch));
-    setPreview({...file,...meta});
+    const {legacy,text}=await unseal(file.text,password);
+    const meta = await isolated(scratch => inspectBackup(text,scratch));
+    setPreview({text,name:(legacy?'Legacy · unencrypted · ':'Encrypted · ')+file.name,...meta});
   }
   return <GlassCard style={{gap:14}}>
     <Text accessibilityRole="header" style={ui.heading}>Backup and restore</Text>
-    <Text style={ui.body}>Contains your entire financial history in an unencrypted file. Keep it in a private local folder. Only restore files you trust.</Text>
+    <Text style={ui.body}>New backups are encrypted. Use at least 12 characters. A lost password cannot be recovered. To restore, enter only the password or leave blank for a trusted legacy file.</Text>
     {preview ? <>
       <Text selectable style={ui.body}>{preview.name} · {preview.created} · app {preview.version} · schema v{preview.schema}</Text>
       <Text style={ui.body}>{preview.accounts} accounts · {preview.transactions} transactions · {preview.transfers} transfers</Text>
@@ -70,7 +84,9 @@ export function RecoveryPanel() {
         reset();
       })} />
     </> : <>
-      <Action label="Create backup" disabled={busy} onPress={() => run(save)} />
+      <GlassInput accessibilityLabel="Backup password" placeholder="Backup password" secureTextEntry autoCapitalize="none" autoCorrect={false} maxLength={256} value={password} onChangeText={setPassword} />
+      <GlassInput accessibilityLabel="Confirm backup password" placeholder="Confirm for new backup" secureTextEntry autoCapitalize="none" autoCorrect={false} maxLength={256} value={confirmation} onChangeText={setConfirmation} />
+      <Action label="Create backup"  disabled={busy} onPress={() => run(save)} />
       <Action label="Check a backup for restore" light disabled={busy} onPress={() => run(select)} />
     </>}
     {!!notice && <Text selectable accessibilityRole="alert" style={ui.body}>{notice}</Text>}

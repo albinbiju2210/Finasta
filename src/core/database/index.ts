@@ -1,12 +1,13 @@
 import { install, transaction } from './ownership';
 import { setState } from '../report-source';
-import { applyPersonalMigration, checkKeys, diagnose, personalVersion } from './personal';
+import { cardDDL } from './cards';
+import { validateLedger, applyPersonalMigration, checkKeys, diagnose, personalVersion } from './personal';
 import { verifyBacking } from './integrity';
 import { versions } from './legacy-schema';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 export const DATABASE_NAME = 'finasta.db';
-export const CURRENT_SCHEMA_VERSION = personalVersion;
+export const CURRENT_SCHEMA_VERSION = 8;
 const initializing = new WeakMap<SQLiteDatabase, Promise<void>>();
 
 export function initializeDatabase(database: SQLiteDatabase): Promise<void> {
@@ -32,7 +33,12 @@ async function initialize(database: SQLiteDatabase) {
       const version = await sourceVersion(tx);
       // Never reseed or repair an existing v6/v7 database before inspecting it.
       if (version < 6) await initializeLegacy(tx);
-      if (version < CURRENT_SCHEMA_VERSION) await applyPersonalMigration(tx);
+      if (version < personalVersion) await applyPersonalMigration(tx);
+      if (version < 8) {
+        await validateLedger(tx,7);
+        await tx.execAsync(cardDDL);
+        await tx.runAsync('INSERT INTO schema_migrations(version,name) VALUES (?,?)',8,versions[7]);
+      }
       const result = await diagnose(tx);
       if (!result.ok) throw new Error(result.issue);
       await verifyBacking(database);

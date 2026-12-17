@@ -11,6 +11,7 @@ import { getAccountBalances } from '@/core/account-balances';
 import { getAccountTransactionHistory } from '@/core/account-history';
 import { getAccountTransferHistory, type AccountTransfer } from '@/core/account-transfers';
 import { AccountIcon, Action, kinds, money, ReadState, ui, useAccountRead } from '@/components/account-ui';
+import { CardPanel } from '@/components/card-panel';
 import { AccountSheet } from '@/components/account-sheet';
 
 function transferStatus(item: AccountTransfer) {
@@ -54,11 +55,12 @@ function Details({ id }: { id: string }) {
             </View>
           </View>
           <FinancialSummaryCard>
-            <Text style={[ui.body, ui.white]}>{account.type === 'credit' ? 'Credit outstanding' : 'Current balance'}</Text>
-            <Text style={ui.total} numberOfLines={1} adjustsFontSizeToFit>{money(account.current_balance_paise)}</Text>
-            <Text style={[ui.body, ui.white]}>Opening balance · {money(account.opening_balance_paise)}</Text>
+            <Text style={[ui.body, ui.white]}>{account.type === 'credit' ? ((account.liability_paise??0)<0?'Issuer credit':'Credit outstanding') : 'Current balance'}</Text>
+            <Text style={ui.total} numberOfLines={1} adjustsFontSizeToFit>{money(account.type==='credit' ? account.liability_paise==null ? null : Math.abs(account.liability_paise) : account.current_balance_paise)}</Text>
+            <Text style={[ui.body, ui.white]}>{account.type==='credit'?'Reference opening':'Opening balance'} · {money(account.opening_balance_paise)}</Text>
             {account.type === 'credit' && <Text style={[ui.meta, ui.white]}>Credit is excluded from available funds.</Text>}
           </FinancialSummaryCard>
+          {account.type==='credit' && <CardPanel card={id} archived={!!account.archived_at} onChange={refresh}/>}
           {account.archived_at && <Text style={ui.body}>Archived on {account.archived_at.slice(0, 10)}. History is retained and new activity is blocked.</Text>}
           <View style={ui.row}>
             {!account.archived_at && account.type !== 'credit' && (
@@ -99,7 +101,7 @@ function Details({ id }: { id: string }) {
                   <Text style={ui.name}>{item.description}</Text>
                   <Text style={[ui.heading, { color: item.type === 'income' ? c.success : c.danger }]}>{item.type === 'income' ? '+' : '−'}{money(item.amount_paise)}</Text>
                 </View>
-                <Text style={ui.body}>{item.occurred_at.slice(0, 10)} · {item.personal_label ?? (item.type === 'income' ? 'Income' : 'Expense')}
+                <Text style={ui.body}>{item.occurred_at.slice(0, 10)} · {item.card_label ?? item.personal_label ?? (item.type === 'income' ? 'Income' : 'Expense')}
                   {item.category_name ? ' · ' + item.category_name : ''}</Text>
                 {!!item.personal_label && <Text style={ui.meta}>Principal {money(item.principal!)} · Interest {money(item.interest!)}</Text>}
                 {!!item.is_commitment_payment && <Text style={ui.meta}>Linked commitment payment</Text>}

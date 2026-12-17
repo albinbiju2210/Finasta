@@ -389,6 +389,6 @@ test('fresh personal initialization rolls back incomplete baseline and retries w
   assert.equal(con.prepare("SELECT count(*) n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n, 0);
   const reopened = adapter(con);
   await init(reopened);
-  assert.equal(await count(reopened, 'schema_migrations'), 7);
+  assert.equal(await count(reopened, 'schema_migrations'), 8);
   assert.deepEqual(await diagnose(reopened), {ok:true});
 });

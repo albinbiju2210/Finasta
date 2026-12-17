@@ -21,9 +21,9 @@ function memory(t) {
 const markers = db => db.getAllAsync('SELECT * FROM schema_migrations ORDER BY version');
 const objects = db => db.getAllAsync('SELECT name,sql FROM sqlite_master ORDER BY name');
 
-test('one v7 commit for a new database, no intermediate v6 on failure, concurrent startup coalesces', async t => {
+test('one v8 commit for a new database, no intermediate v6 on failure, concurrent startup coalesces', async t => {
   const db = memory(t);
-  assert.equal(CURRENT_SCHEMA_VERSION, 7);
+  assert.equal(CURRENT_SCHEMA_VERSION, 8);
   assert.equal(DATABASE_NAME, 'finasta.db');
   const run = db.runAsync;
   db.runAsync = async (sql, ...args) => {
@@ -37,12 +37,12 @@ test('one v7 commit for a new database, no intermediate v6 on failure, concurren
   const start = init(db);
   assert.equal(start, init(db));
   await start;
-  assert.deepEqual((await markers(db)).map(row => row.version), [1,2,3,4,5,6,7]);
-  assert.equal(await reportSource(db), 'personal_report_entries');
+  assert.deepEqual((await markers(db)).map(row => row.version), [1,2,3,4,5,6,7,8]);
+  assert.equal(await reportSource(db), 'card_report_entries');
   assert.deepEqual(await diagnose(db), {ok:true});
 });
 
-test('empty v6 upgrades without reseeding and v7 reopens without DDL or data changes', async t => {
+test('empty v6 upgrades without reseeding and v8 reopens without DDL or data changes', async t => {
   const db = memory(t);
   await createV6(db);
   const before = await markers(db);
@@ -50,7 +50,7 @@ test('empty v6 upgrades without reseeding and v7 reopens without DDL or data cha
   assert.deepEqual(await db.getAllAsync('SELECT * FROM categories'), []);
   const after = await markers(db);
   assert.deepEqual(after.slice(0,6), before);
-  assert.equal(after.length, 7);
+  assert.equal(after.length, 8);
   const schema = await db.getFirstAsync('PRAGMA schema_version');
   const changes = await db.getFirstAsync('SELECT total_changes()');
   await init(db);
@@ -121,7 +121,7 @@ test('abrupt process exit after marker insert recovers v6, retries, posts once a
   db = adapter(con);
   await init(db);
   await post(db, pay('P',1,100000,500));
-  assert.equal((await markers(db)).length, 7);
+  assert.equal((await markers(db)).length, 8);
   assert.equal((await db.getFirstAsync('SELECT count(*) n FROM transactions')).n, 3);
   assert.equal((await totals(db)).owe, 400000);
   const balances = await getAccountBalances(db);

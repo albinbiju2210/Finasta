@@ -1,3 +1,4 @@
+import { cardBooks, cardDDL } from './cards';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { setState } from '../report-source';
 import { checkLegacy, inspectLedger } from './integrity';
@@ -327,10 +328,11 @@ export async function checkKeys(db: SQLiteDatabase) {
 
 // Restore checks run before commit. A rejected candidate must not block
 // the unchanged live provider after rollback.
-export async function validateLedger(db: SQLiteDatabase) {
+export async function validateLedger(db: SQLiteDatabase, version:7|8=8) {
   await checkKeys(db);
-  await checkLegacy(db, 7);
-  await inspectLedger(db, schema + guards);
+  await checkLegacy(db, version);
+  await inspectLedger(db, schema + guards + (version===8 ? cardDDL : ''));
+  if(version===8) await cardBooks(db);
 }
 
 export async function diagnose(db: SQLiteDatabase) {

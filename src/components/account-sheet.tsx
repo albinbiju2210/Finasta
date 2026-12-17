@@ -98,7 +98,7 @@ export function AccountSheet({ mode, account, onClose, onSaved }: SheetProps) {
                   <GlassInput accessibilityLabel="Opening balance in rupees" style={s.input} keyboardType="decimal-pad"
                     placeholder="0.00" placeholderTextColor={c.muted} value={amount} editable={!busy} onChangeText={setAmount} />
                   <Text style={ui.meta}>{type === 'credit'
-                    ? 'This amount is for reference only. Credit outstanding remains unknown.'
+                    ? 'Reference only. Confirm opening liability and date in the card details after creation.'
                     : 'Leave blank to start at ₹0.00.'}</Text>
                 </View>
               </>}

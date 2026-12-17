@@ -3,7 +3,7 @@ import { DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { AfterRestore } from '@/components/recovery-panel';
 import { SQLiteProvider } from 'expo-sqlite';
-import { Alert, Platform, StatusBar, Text, View } from 'react-native';
+import { Alert, Button, Platform, StatusBar, Text, View } from 'react-native';
 import { palette } from '@/constants/theme';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
@@ -13,10 +13,12 @@ SplashScreen.preventAutoHideAsync();
 
 function StartupFailure({ message }: { message: string }) {
   useEffect(() => { void SplashScreen.hideAsync(); }, []);
+  const locked=Platform.OS==='web' && /createSyncAccessHandle|Access Handles|Writable stream/i.test(message);
   return (
     <View style={{ flex: 1, justifyContent: 'center', padding: 24, gap: 16, backgroundColor: palette.background }}>
       <Text accessibilityRole="header" style={{ fontSize: 22, color: palette.text }}>FINASTA couldn&apos;t open your data</Text>
-      <Text accessibilityRole="alert" style={{ color: palette.text }}>{message}</Text>
+      <Text accessibilityRole="alert" style={{ color: palette.text }}>{locked?'Browser storage is still in use. Close other FINASTA tabs, wait a moment and retry. Keep your site data.':message}</Text>
+      {locked && <Button title="Retry opening FINASTA" onPress={()=>window.location.reload()} />}
       <Text style={{ color: palette.text }}>Keep your app data. Close FINASTA and reopen it with the latest supported build. If this continues, seek recovery help before clearing storage or reinstalling.</Text>
     </View>
   );

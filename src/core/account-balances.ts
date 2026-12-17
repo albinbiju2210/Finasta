@@ -1,3 +1,4 @@
+import { cardBooks } from './database/cards';
 import { personalEnabled } from './report-source';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
@@ -7,14 +8,16 @@ export type AccountBalance = {
   type: 'cash' | 'bank' | 'wallet' | 'credit';
   opening_balance_paise: number;
   current_balance_paise: number | null;
+  liability_paise?: number | null;
   archived_at: string | null;
 };
 
-/** Load cash, bank, and wallet balances including posted transfers; credit balances need a separate policy. */
+/** Load cash, bank, and wallet balances including posted transfers; card liabilities stay separate. */
 export async function getAccountBalances(
   database: SQLiteDatabase
 ): Promise<AccountBalance[]> {
-  return database.getAllAsync<AccountBalance>(`
+  const enabled=personalEnabled(database);
+  const balances=await database.getAllAsync<AccountBalance>(`
     SELECT
       a.id,
       a.name,
@@ -25,6 +28,7 @@ export async function getAccountBalances(
         WHEN a.type IN ('cash', 'bank', 'wallet') THEN
           a.opening_balance_paise + COALESCE(t.net_paise, 0)
             + COALESCE(x.net_paise, 0)
+            ${enabled ? ' + coalesce((SELECT sum(cash_delta) FROM card_effects WHERE cash_id=a.id),0)' : ''}
         ELSE NULL
       END AS current_balance_paise
     FROM accounts a
@@ -53,6 +57,11 @@ export async function getAccountBalances(
     ) x ON x.account_id = a.id
     ORDER BY a.created_at DESC
   `);
+  if(enabled) {
+    const books=await cardBooks(database);
+    for(const row of balances) if(row.type==='credit' && books.has(row.id)) row.liability_paise=books.get(row.id)!.balance;
+  }
+  return balances;
 }
 
 export function getAvailableBalancePaise(

@@ -94,10 +94,10 @@ function AccountCard({ account }: { account: AccountBalance }) {
           size={20} tintColor={c.textSecondary} />
       </View>
       <View style={[ui.row, ui.between, s.rule]}>
-        <Text style={ui.meta}>{type === 'credit' ? 'Outstanding' : 'Current balance'}</Text>
-        <Text style={ui.heading}>{money(balance)}</Text>
+        <Text style={ui.meta}>{type === 'credit' ? ((account.liability_paise??0)<0?'Issuer credit':'Outstanding') : 'Current balance'}</Text>
+        <Text style={ui.heading}>{money(type==='credit' ? account.liability_paise==null ? null : Math.abs(account.liability_paise) : balance)}</Text>
       </View>
-      {balance === null && <Text style={ui.meta}>Opening balance · {money(account.opening_balance_paise)}</Text>}
+      {balance === null && <Text style={ui.meta}>Reference opening · {money(account.opening_balance_paise)}</Text>}
     </Pressable>
   );
 }
