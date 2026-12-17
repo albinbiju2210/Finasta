@@ -1,5 +1,7 @@
 # Milestone 3 handoff · PARTIALLY COMPLETE
 
+See [physical checkpoint 1](FINASTA_M3_PHYSICAL_CHECKPOINT.md) for subsequent device results and the slow encrypted export finding. The following is the original desktop baseline.
+
 Desktop verification passed. Android acceptance, production identity and signing, near-limit phone performance and owner-approved migration remain open. No live data was opened, modified or migrated. No publication.
 
 - 182/182 automated tests passed. The large synthetic run restored all 30 tables with 20,018 transactions. Browser tab ownership transferred with the expected ₹75 balance. TypeScript, both lint checks and both platform exports passed.
