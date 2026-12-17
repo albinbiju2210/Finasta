@@ -1,0 +1,9 @@
+# Browser SQLite ownership
+
+Expo SQLite web uses a worker with an origin-private access-handle pool. The worker opens exclusive createSyncAccessHandle handles. A React provider close or route change does not reliably release every worker handle before a new document initializes. The write queue in src/core/database/ownership.ts serializes operations on one connection. It cannot coordinate different workers. See node_modules/expo-sqlite/web/worker.ts and the AccessHandlePoolVFS implementation.
+
+src/app/_layout.tsx now gates the web provider using acquireDocumentLease in src/core/web-ownership.ts. A single document promise coalesces remounts. The Web Lock remains held for the document lifetime. Other cooperating tabs show a waiting message and proceed when ownership transfers. Backgrounding alone does not revoke access during a write. No timed database retries. Startup failures remain visible. Android retains its provider and does not use the browser lock.
+
+Chrome 159 in fresh temporary storage, synthetic filename only. Exercised Accounts, Activity, More and Settings, reload, then six successive full document navigations alternating Accounts and Settings, waiting for content each time. A second tab showed the waiting message. navigator.locks.query showed one exclusive holder and one pending requester. Switching focus hid the waiter. Closing the holder allowed automatic startup and the card still showed ₹75. The first harness tried reading a document before body existed. The corrected two-tab run passed with default browser caching.
+
+Scope limits include non-cooperating older builds, unsupported Web Locks, suspended tabs and worker shutdown races. Existing startup recovery still applies. Close stale tabs before retrying. Never clear site data as a lock fix. Physical Android lifecycle and independent native connections remain untested.

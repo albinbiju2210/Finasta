@@ -7,6 +7,7 @@ import { Alert, Button, Platform, StatusBar, Text, View } from 'react-native';
 import { palette } from '@/constants/theme';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
+import { acquireDocumentLease } from '@/core/web-ownership';
 import { DATABASE_NAME, initializeDatabase } from '@/core/database';
 
 SplashScreen.preventAutoHideAsync();
@@ -35,12 +36,39 @@ export function ErrorBoundary({ error }: { error: Error }) {
   return <StartupFailure message={error.message} />;
 }
 
+function BrowserDatabaseGate() {
+  const [ready, setReady] = useState(false);
+  const [failure, setFailure] = useState('');
+  useEffect(() => {
+    let active = true;
+    void acquireDocumentLease(navigator.locks).then(() => {
+      if (active) setReady(true);
+    }, error => {
+      if (active) setFailure(error instanceof Error ? error.message : 'Browser storage unavailable.');
+    });
+    return () => { active = false; };
+  }, []);
+  if (failure) return <StartupFailure message={failure} />;
+  if (ready) return <AppDatabase />;
+  return (
+    <View style={{ flex: 1, justifyContent: 'center', padding: 24, backgroundColor: palette.background }}>
+      <Text accessibilityRole="alert" style={{ color: palette.text }}>
+        Waiting for FINASTA storage. Close any other FINASTA tabs to continue automatically.
+      </Text>
+    </View>
+  );
+}
+
 export default function RootLayout() {
-  const [generation, setGeneration] = useState(0);
   // A retired test launch must never fall through to the user's file.
   if (process.env.EXPO_PUBLIC_DEBT_SANDBOX === '1') {
     return <StartupFailure message="This preview configuration has retired. No database was opened." />;
   }
+  return Platform.OS === 'web' ? <BrowserDatabaseGate /> : <AppDatabase />;
+}
+
+function AppDatabase() {
+  const [generation, setGeneration] = useState(0);
   return (
     <SQLiteProvider
       databaseName={DATABASE_NAME}

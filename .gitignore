@@ -45,3 +45,7 @@ example
 # Local FINASTA financial data must never be committed or included in builds
 finasta.db
 finasta.db-*
+*.keystore
+*.pfx
+/FINASTA-Milestone-3-Release/*.apk
+/FINASTA-Milestone-3-Release/*.aab

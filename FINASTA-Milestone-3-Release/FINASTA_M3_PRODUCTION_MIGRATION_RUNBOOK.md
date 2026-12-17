@@ -1,0 +1,19 @@
+# Production migration runbook — not executed
+
+## Hold point before opening
+
+1. Obtain written owner approval for a specific installation, source version, package, signing certificate, target digest, operator, maintenance window and recovery plan. Require completed Android acceptance, a supported rollback build, adequate free space for old and new data plus scratch copies and tested backup credentials. Close all other writers. Never install the synthetic package as an update.
+2. Do not start the new app for discovery. src/core/database/index.ts can migrate on initialization. Use the existing approved version or authorized read-only tooling on a consistent snapshot. Confirm the actual SQLite main path with PRAGMA database_list, inspect schema_migrations ordered by version and compare the full expected chain, table columns, indexes and triggers. Stop on unknown versions, unexpected identity, integrity_check other than ok or foreign_key_check rows.
+3. Record counts and a protected canonical row digest per table. Capture balances per account including unknowns, transfers, transaction totals, card liabilities, refunds, payment links, closed budgets, loan schedules and allocations, savings, debt principal and interest, income plans and monthly analytics. Record pending submissions. Resolve only through approved user actions.
+4. With writes stopped, obtain a consistent SQLite backup via supported snapshot tooling, including committed WAL data. Never copy a live main file alone. Keep an immutable original-version recovery copy and a second protected copy off-device. If the old version exports only plaintext, protect it immediately with approved external encryption. Never open the live database with v8 just to create a backup.
+5. Retain the password separately in approved secure storage. Loss cannot be reversed. Verify both encrypted copies by digest, authenticated decryption and full restore on isolated storage with the original software. Compare all baseline rows and totals. If no supported export, rollback or credential path exists, stop. A newer logical export is not a downgrade image.
+
+## Controlled upgrade
+
+6. Rehearse on an authorized isolated copy first. Require all historical rows and financial outputs unchanged except documented metadata and new empty schema objects. Verify no inferred legacy debt or credit activity. Reject discrepancies without automatic repair. Obtain explicit owner go-ahead again before the live step.
+7. With stable power and other writers stopped, install the approved production update in place. Verify signer continuity, package and version. Start once under supervision. Let the normal initializer run. Never edit migration markers or manually run fragments.
+8. Before allowing new entries, recheck identity, journal through v8, table definitions, indexes, triggers, foreign keys, integrity and every reconciliation in step 3. Compare against rehearsal. Cold restart and repeat. Export a new encrypted backup and prove it restores separately. Record signed acceptance before lifting the write freeze.
+
+## Failure response
+
+Stop writers immediately. Retain the failed state, sidecars and sanitized diagnostics separately. Determine the last committed migration and compare the whole database to the validated snapshot. A failed transaction need not reverse previously committed versions. Retry only after diagnosis, isolated reproduction and approval. Never point old code at a v8 file. If invalid, restore the verified original image and matching software in an isolated environment first. Obtain explicit recovery approval before restoring live storage with supported tooling. Recheck identity, all tables, integrity and financial totals. Quarantine any post-upgrade entries for separate reconciliation. Do not silently discard or replay them. If restoration cannot be proven, keep the installation closed and escalate.
