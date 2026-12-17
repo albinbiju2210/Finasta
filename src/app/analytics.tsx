@@ -1,3 +1,4 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { useCallback, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, ScrollView, Text, View } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -74,11 +75,10 @@ function Dashboard({ filter, setFilter, retry, section, choose }: {
   const dated = section !== 'Budgets' && section !== 'Savings' && section !== 'Commitments';
   const close = () => open(undefined);
   return <GlassScreen>
-    <ScrollView ref={scroll} contentContainerStyle={ui.page}>
-      <View style={[ui.row, ui.between]}>
-        <Text style={ui.title} accessibilityRole="header">Analytics</Text>
+    <ScrollView {...pageScrollProps} ref={scroll} contentContainerStyle={ui.page}>
+      <PageHeader leading={<Text style={ui.title} accessibilityRole="header">Analytics</Text>}>
         <GlassChoice label="‹ Back" selected={false} onPress={() => router.canGoBack() ? router.back() : router.replace('/')} />
-      </View>
+      </PageHeader>
       <View style={ui.row}>
         <GlassChoice style={{ flexGrow: 1 }} label={section + '  ▾'} selected={false} onPress={() => open('section')} />
         {dated && <GlassChoice style={{ flexGrow: 1 }} label={filter.label + '  ▾'} selected={false} onPress={() => open('dates')} />}

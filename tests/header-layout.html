@@ -1,0 +1,93 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>FINASTA header checks</title>
+<!-- Serve beside a disposable, isolated M3 web export only. Never serve in production. -->
+<pre id="results"></pre>
+<iframe title="Isolated header preview" height="800" width="360"></iframe>
+<script>
+const frame = document.querySelector('iframe');
+const output = document.querySelector('pre');
+const nextPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+const rect = node => node.getBoundingClientRect();
+function check(doc, width, enlarged = false) {
+  const problems = [];
+  const headers = [...doc.querySelectorAll('[data-testid="page-header"]')].filter(h => rect(h).width);
+  if (!headers.length || doc.documentElement.scrollWidth > width) problems.push('missing header or overflow');
+  const path = doc.location.pathname;
+  const primary = ['/', '/accounts', '/transactions', '/budgets', '/explore'].includes(path);
+  if (headers.some(header => header.querySelector('[data-testid="header-settings"], [aria-label="Settings"], a[href="/settings"]')))
+    problems.push('unexpected Settings shortcut in header');
+  if (primary) {
+    const group = headers[0]?.querySelector('[data-testid="header-actions"]');
+    const expected = path === '/accounts' ? 2 : path === '/explore' ? 0 : 1;
+    if ((group?.childElementCount ?? 0) !== expected) problems.push('incorrect action count');
+    if (path === '/explore' && [...doc.querySelectorAll('a[href="/settings"]')].filter(el => rect(el).width).length !== 1)
+      problems.push('expected one Settings link in More');
+  }
+  for (const header of headers) {
+    const h = rect(header);
+    const left = rect(header.firstElementChild);
+    if (header === headers[0] && !doc.location.pathname.startsWith('/explore') &&
+        Math.abs(h.right - ((width + Math.min(800, width)) / 2 - 16)) > 1) problems.push('page edge ' + h.right);
+    const actions = header.querySelector('[data-testid="header-actions"]');
+    if (h.left < -1 || h.right > width + 1 || left.right > h.right + 1) problems.push('bounds');
+    if (actions && actions.childElementCount) {
+      const right = rect(actions);
+      if (Math.abs(right.right - h.right) > 1) problems.push('right edge');
+      if (right.top < left.bottom - 1 && right.left < left.right + 11) problems.push('title collision');
+      const boxes = [...actions.children].map(rect);
+      if (path === '/accounts' && !enlarged && boxes.some(box => box.top >= boxes[0].bottom))
+        problems.push('unnecessary Accounts action wrap');
+      boxes.forEach((box, i) => {
+        for (const other of boxes.slice(0, i)) {
+          if (Math.min(box.right, other.right) > Math.max(box.left, other.left) &&
+              Math.min(box.bottom, other.bottom) > Math.max(box.top, other.top)) problems.push('overlapping controls');
+        }
+        if (box.top < h.top - 1 || box.bottom > h.bottom + 1) problems.push('vertical bounds');
+        if (box.left < h.left - 1 || box.right > h.right + 1) problems.push('action cropped');
+        if (i && box.top < boxes[i-1].bottom && Math.abs(box.left - boxes[i-1].right - 8) > 1) problems.push('action gap');
+      });
+    }
+    for (const btn of header.querySelectorAll('[role=button],button')) {
+      const box = rect(btn);
+      if (box.width < 44 || box.height < 44 || btn.scrollWidth > btn.clientWidth + 1) problems.push('target ' + btn.innerText);
+    }
+  }
+  return problems.length ? width + ':' + problems.join(',') : width + ' OK';
+}
+async function run() {
+  for (const path of ['/', '/accounts', '/transactions', '/budgets', '/explore', '/debts', '/analytics', '/savings', '/commitments', '/income', '/settings', '/transfers', '/accounts/header-test', '/budgets/header-test', '/commitments/header-test', '/commitments/header-test/payment', '/transfer-details/header-test']) {
+    frame.width = 320;
+    await new Promise(resolve => { frame.onload = resolve; frame.src = path; });
+    const doc = frame.contentDocument;
+    const deadline = Date.now() + 12000;
+    while (![...doc.querySelectorAll('[data-testid="page-header"]')].some(node => rect(node).width) && Date.now() < deadline) await nextPaint();
+    if (!doc.body.innerText.includes('TEST · finasta-m3b29f4977c0.db · v7')) throw Error('Isolation check failed at ' + path);
+    await doc.fonts.ready;
+    const row = [path];
+    for (const width of [320, 360, 375, 390, 430, 1280]) {
+      frame.width = width;
+      await nextPaint();
+      // Router transitions can briefly retain the previous viewport width.
+      const until = Date.now() + 1500;
+      while (!check(doc, width).endsWith(' OK') && Date.now() < until) await nextPaint();
+      row.push(check(doc, width));
+    }
+    // Approximate enlarged labels without changing app or OS preferences.
+    frame.width = 320;
+    for (const node of doc.querySelectorAll('[data-testid="page-header"] *')) {
+      if (![...node.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
+      const size = parseFloat(doc.defaultView.getComputedStyle(node).fontSize);
+      node.style.fontSize = size * 1.5 + 'px';
+      node.style.lineHeight = '1.4';
+    }
+    await nextPaint();
+    const end = Date.now() + 1000;
+    while (!check(doc, 320, true).endsWith(' OK') && Date.now() < end) await nextPaint();
+    row.push('large ' + check(doc, 320, true));
+    output.textContent += row.join(' | ') + '\n';
+  }
+  output.textContent += 'Finished';
+}
+run().catch(error => output.textContent += error.message);
+</script>

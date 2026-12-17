@@ -2,9 +2,9 @@ import { verifyBacking } from './database/integrity';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { block, root } from './database/ownership';
 
-const states = new WeakMap<SQLiteDatabase, 'starting' | 'failed' | 6 | 7>();
+const states = new WeakMap<SQLiteDatabase, 'starting' | 'failed' | 7>();
 
-export function setState(db: SQLiteDatabase, state: 'starting' | 'failed' | 6 | 7) {
+export function setState(db: SQLiteDatabase, state: 'starting' | 'failed' | 7) {
   states.set(root(db), state);
   block(db, state === 'failed' ? 'Database integrity check failed. Posting disabled.' : undefined);
 }
@@ -36,7 +36,7 @@ export async function reportSource(db: SQLiteDatabase) {
     }
     return 'personal_report_entries';
   }
-  if (!objects.ledger && state !== 7 && (version === 6 || (!objects.registry && !state))) return 'transactions';
+  if (db.databasePath === undefined && !objects.ledger && !state && (version === 6 || !objects.registry)) return 'transactions';
   if (state===7) setState(identity,'failed');
   throw new Error('Unverified reporting schema or missing classification view. Reopen FINASTA.');
 }

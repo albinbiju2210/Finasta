@@ -1,3 +1,5 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
+import { GlassGroup } from '@/components/glass-motion';
 import { Lens } from '@/components/liquid';
 import { palette as c } from '@/constants/theme';
 import { GlassScreen, GlassChoice, FinancialSummaryCard } from '@/components/glass';
@@ -37,11 +39,10 @@ function Details({ id }: { id: string }) {
 
   return (
     <GlassScreen>
-      <ScrollView contentContainerStyle={ui.page}>
-        <View style={[ui.row, ui.between]}>
-          <Action light label="‹ Accounts" onPress={() => router.canGoBack() ? router.back() : router.replace('/accounts')} />
+      <ScrollView {...pageScrollProps} contentContainerStyle={ui.page}>
+        <PageHeader leading={<Action light label="‹ Accounts" onPress={() => router.canGoBack() ? router.back() : router.replace('/accounts')} />}>
           {account && !failed && <Action label="Edit account" onPress={() => setMode('rename')} />}
-        </View>
+        </PageHeader>
         {failed || !data ? <ReadState failed={failed} refresh={refresh} /> : !account ? (
           <Text style={ui.body}>Account not found.</Text>
         ) : <>
@@ -67,10 +68,10 @@ function Details({ id }: { id: string }) {
           </View>
           {!!message && <Text style={ui.success} accessibilityLiveRegion="polite">{message}</Text>}
           <Text style={ui.heading} accessibilityRole="header">History</Text>
-          <View style={ui.row}>
+          <GlassGroup style={ui.row}>
             <GlassChoice label={`Transactions (${data.transactions.length})`} selected={!showTransfers} onPress={() => setShowTransfers(false)} />
             <GlassChoice label={`Transfers (${data.transfers.length})`} selected={showTransfers} onPress={() => setShowTransfers(true)} />
-          </View>
+          </GlassGroup>
           {showTransfers ? <>
             {!data.transfers.length && <Text style={ui.body}>No transfers for this account.</Text>}
             {data.transfers.map(item => {

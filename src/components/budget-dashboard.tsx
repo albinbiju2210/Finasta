@@ -1,3 +1,4 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { Lens } from '@/components/liquid';
 import { palette as c, glass } from '@/constants/theme';
 import { GlassScreen, FinancialSummaryCard } from '@/components/glass';
@@ -38,12 +39,11 @@ export function BudgetDashboard({ budgetId, initialPeriod }: { budgetId?: string
   const selected = budgets?.find(b => b.id === choice) ?? (budgetId ? undefined : budgets?.[0]);
   return (
     <GlassScreen tab edges={['top', 'left', 'right']}>
-      <ScrollView ref={scroll} contentContainerStyle={ui.page} keyboardShouldPersistTaps="handled">
-        <View style={[ui.row, ui.between]}>
-          {budgetId ? <Action label="‹ Budgets" light onPress={() => router.canGoBack() ? router.back() : router.replace('/budgets')} /> :
-            <Text accessibilityRole="header" style={ui.title}>Budgets</Text>}
+      <ScrollView {...pageScrollProps} ref={scroll} contentContainerStyle={ui.page} keyboardShouldPersistTaps="handled">
+        <PageHeader leading={budgetId ? <Action label="‹ Budgets" light onPress={() => router.canGoBack() ? router.back() : router.replace('/budgets')} /> :
+          <Text accessibilityRole="header" style={ui.title}>Budgets</Text>}>
           {!budgetId && <Action label="+ Create budget" onPress={() => setTask({ kind: 'create' })} />}
-        </View>
+        </PageHeader>
         {!budgetId && <Text style={ui.body}>Track spending and see what’s left for each category.</Text>}
         {!!message && <Text accessibilityLiveRegion="polite" style={ui.success}>{message}</Text>}
         {read.failed || !budgets ? <Loading {...read} /> : !selected ? (
@@ -90,15 +90,16 @@ function PlanView({ budget, open, detail, initialPeriod }: { initialPeriod?: str
     period.period_start > today ? 'Upcoming' : current ? 'Current' : 'Past';
   const editable = !!budget.is_active && !!period && active?.id === period.id && period.period_end >= today;
   return <>
-    <View style={[ui.row, ui.between]}>
-      <View style={[ui.flex, ui.group]}>
+    <PageHeader leading={
+      <View style={ui.group}>
         <Text style={ui.heading} accessibilityRole="header">{budget.name}</Text>
         <Text style={ui.meta}>{budget.is_active ? '' : 'Archived · '}{budget.period_type.toUpperCase()} · {budget.is_recurring ? 'Repeating' : 'One-time'}</Text>
       </View>
+    }>
       {!detail && <Action light label="Details  ↗" onPress={() => router.push({
         pathname: '/budgets/[budgetId]', params: { budgetId: budget.id, period: period?.id },
       })} />}
-    </View>
+    </PageHeader>
     {period ? <>
       <View style={ui.group}>
         <Text style={ui.name}>{period.period_start} – {period.period_end} · {status}</Text>
@@ -157,10 +158,9 @@ function PeriodView({ plan, periodId, editable, open }: { plan: Plan; periodId: 
       </View>
     </FinancialSummaryCard>
     <Text style={ui.meta}>Available funds include the base allocation plus rollover. Category rollover stays within the budget and is never added to the total again.</Text>
-    <View style={[ui.row, ui.between]}>
-      <Text accessibilityRole="header" style={ui.heading}>Categories</Text>
+    <PageHeader leading={<Text accessibilityRole="header" style={ui.heading}>Categories</Text>}>
       {editable && <Action label="+ Allocate" onPress={() => open({ kind: 'allocate', plan, periodId })} />}
-    </View>
+    </PageHeader>
     <Text style={ui.body}>{money(allocated)} allocated · {money(available)} unallocated before rollover</Text>
     {!categories.length && <View style={ui.card}><Lens layer="row" />
       <Text style={ui.name}>No category allocations</Text>

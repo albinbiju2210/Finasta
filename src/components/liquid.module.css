@@ -69,9 +69,7 @@
 }
 .lens[data-material="dock"] { --rim: 9px; }
 /* The lens moves independently of its label and hit area. */
-:not([aria-current="page"]) > .lens[data-material="tab"] {
-  opacity: 0;
-}
+
 @media (any-hover: hover) and (any-pointer: fine) and (prefers-reduced-motion: no-preference) {
   .lens {
     transition: transform 220ms ease-out, opacity 180ms ease-out;
@@ -96,7 +94,8 @@
   .lens[data-lit][data-material="tab"] {
     transform: translateY(-1px) scale(1.035);
   }
-  :not([aria-current="page"]) > .lens[data-material="tab"][data-lit] { opacity: 0.6; }
+  .lens[data-material="dock"] ~ a { border-radius: 32px; transition: background-color 160ms ease; }
+  .lens[data-material="dock"] ~ a:not([aria-current="page"]):hover { background-color: rgba(255,255,255,.23); }
 }
 @supports not (mask-composite: exclude) {
   .lens::after { display: none; }

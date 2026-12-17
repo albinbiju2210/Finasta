@@ -1,3 +1,4 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { Lens } from '@/components/liquid';
 import { palette as c } from '@/constants/theme';
 import { GlassScreen, FinancialSummaryCard } from '@/components/glass';
@@ -29,11 +30,14 @@ export default function AccountsScreen() {
 
   return (
     <GlassScreen tab edges={['top', 'left', 'right']}>
-      <ScrollView contentContainerStyle={ui.page}>
-        <View style={ui.group}>
-          <Text accessibilityRole="header" style={ui.title}>Accounts</Text>
-          <Text style={ui.body}>Manage your balances and move money between accounts.</Text>
-        </View>
+      <ScrollView {...pageScrollProps} contentContainerStyle={ui.page}>
+        <PageHeader leading={<Text accessibilityRole="header" style={ui.title}>Accounts</Text>}>
+          {!failed && data && <>
+            <Action light label="⇄  Transfer" onPress={() => router.push('/transfers')} />
+            <Action label="+ Add account" onPress={() => { setMessage(''); setAdding(true); }} />
+          </>}
+        </PageHeader>
+        <Text style={ui.body}>Manage your balances and move money between accounts.</Text>
         {failed || !data ? <ReadState failed={failed} refresh={refresh} /> : <>
           <FinancialSummaryCard>
             <View style={[ui.row, ui.between]}>
@@ -42,10 +46,6 @@ export default function AccountsScreen() {
             </View>
             <Text style={ui.total} adjustsFontSizeToFit numberOfLines={1}>{money(data.total)}</Text>
             <Text style={[ui.meta, ui.white]}>Cash, bank and wallet balances{archived.some(a => a.type !== 'credit') ? ', including archived accounts' : ''}.</Text>
-            <View style={[ui.row, s.actions]}>
-              <Action label="+ Add account" onPress={() => { setMessage(''); setAdding(true); }} />
-              <Action light label="⇄  Transfer" onPress={() => router.push('/transfers')} />
-            </View>
           </FinancialSummaryCard>
           {!!message && <Text accessibilityLiveRegion="polite" style={ui.success}>{message}</Text>}
           {!data.accounts.length && (
@@ -103,7 +103,6 @@ function AccountCard({ account }: { account: AccountBalance }) {
 }
 
 const s = StyleSheet.create({
-  actions: { marginTop: 6 },
   section: { gap: 10, flexBasis: 310, flexGrow: 1, flexShrink: 1, maxWidth: '100%' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   list: { gap: 12 },

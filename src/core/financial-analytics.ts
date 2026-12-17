@@ -4,6 +4,31 @@ import { savingsHighlights } from './savings-goals';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { advanceBudgetPeriodsThrough, getBudgetPeriodSummary } from './budget-workflows';
 
+// Home lists gross cash movements. Never label an explicitly linked advance
+// as income or spending, even though its transaction carries a direction.
+export async function getRecentMovements(database: SQLiteDatabase) {
+  await reportSource(database);
+  return database.getAllAsync<{
+    id: string;
+    description: string;
+    category_name: string;
+    type: 'income' | 'expense';
+    amount_paise: number;
+    occurred_at: string;
+  }>(`
+    SELECT t.id, t.description, t.type, t.amount_paise, t.occurred_at,
+      CASE WHEN o.id IS NOT NULL THEN 'Debts & Receivables'
+           ELSE COALESCE(c.name, t.type) END AS category_name
+    FROM transactions t
+    LEFT JOIN personal_operations o ON o.transaction_id = t.id
+    LEFT JOIN categories c ON c.id = t.category_id
+    INNER JOIN accounts a ON a.id = t.account_id
+    WHERE t.type != 'income' OR a.type != 'credit'
+    ORDER BY t.occurred_at DESC, t.created_at DESC, t.rowid DESC
+    LIMIT 4
+  `);
+}
+
 export type MonthlyFinanceOverview = {
   incomePaise: number;
   expensesPaise: number;

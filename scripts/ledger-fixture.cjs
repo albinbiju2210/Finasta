@@ -8,7 +8,18 @@ require.extensions['.ts'] = (module, filename) => {
 };
 
 const { initializeDatabase } = require('../src/core/database/index.ts');
-const { migratePersonal } = require('../src/core/database/personal.ts');
+const { legacy, versions } = require('../src/core/database/legacy-schema.ts');
+
+// Frozen v6 SQL, independent of the current installer. Only synthetic adapters.
+async function createV6(db) {
+  if (db.databasePath !== undefined) throw Error('Fixture adapter required');
+  await db.execAsync('PRAGMA foreign_keys=ON');
+  const ddl = Object.values(legacy);
+  for (const sql of [...ddl.filter(s=>s.startsWith('CREATE TABLE')), ...ddl.filter(s=>!s.startsWith('CREATE TABLE'))]) {
+    await db.execAsync(sql);
+  }
+  for (let i=0;i<6;i++) await db.runAsync('INSERT INTO schema_migrations(version,name) VALUES (?,?)',i+1,versions[i]);
+}
 const { todayLocal } = require('../src/core/personal.ts');
 function adapter(con) {
   return {
@@ -25,11 +36,12 @@ function adapter(con) {
   };
 }
 
-async function fixture(t,options) {
+async function fixture(t) {
   const con=new DatabaseSync(':memory:');
   t.after(()=>con.close());
   const db=adapter(con);
-  await initializeDatabase(db,options);
+  await createV6(db);
+  con.exec("INSERT INTO categories(id,name,type,is_default) VALUES('cat_food','Food','expense',1)");
   con.exec("INSERT INTO accounts(id,name,type) VALUES ('a','A','cash'),('b','B','bank'),('c','C','credit')");
   return db;
 }
@@ -42,7 +54,7 @@ const pay = (key,version,principal,interest=0,agreement='A') => ({
   key, action:'pay',agreement,version,principal,interest,account:'b',date });
 async function setup(t) {
   const db=await fixture(t);
-  await migratePersonal(db);
+  await initializeDatabase(db);
   return db;
 }
-module.exports={adapter,fixture,setup,now,date,open,pay};
+module.exports={createV6,adapter,fixture,setup,now,date,open,pay};

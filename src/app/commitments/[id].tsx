@@ -1,3 +1,4 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useState } from 'react';
@@ -76,11 +77,10 @@ export default function CommitmentDetailsScreen() {
   const item = data?.item;
   const loan = item?.loan;
   return <GlassScreen>
-    <ScrollView contentContainerStyle={ui.page}>
-      <View style={[ui.row, ui.between]}>
-        <Action light label="‹ Commitments" onPress={() => router.canGoBack() ? router.back() : router.replace('/commitments')} />
+    <ScrollView {...pageScrollProps} contentContainerStyle={ui.page}>
+      <PageHeader leading={<Action light label="‹ Commitments" onPress={() => router.canGoBack() ? router.back() : router.replace('/commitments')} />}>
         {item && !failed && <Action light label="Edit details" onPress={() => setTask({ kind: 'edit', item })} />}
-      </View>
+      </PageHeader>
       {!!message && <Text style={ui.success}>{message}</Text>}
       {!data || !item || failed ? <Loading failed={failed} refresh={refresh} /> : <>
         <Text style={ui.title} accessibilityRole="header">{item.name}</Text>

@@ -4,7 +4,7 @@ import { legacy, versions } from './legacy-schema';
 const normalize = (sql:string) => sql.replace(/\s+/g,' ').trim();
 async function definitions(db: DB) {
   const rows = await db.getAllAsync<{name:string;sql:string}>(
-    "SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'");
+    "SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'");
   return new Map(rows.map(row => [row.name,normalize(row.sql)]));
 }
 
@@ -26,15 +26,41 @@ export async function checkLegacy(db: DB, expected: 6|7) {
   if (expected===6 && [...objects.keys()].some(key=>key.startsWith('personal_'))) {
     throw new Error('Unexpected personal schema on v6.');
   }
+  for (const key of objects.keys()) {
+    if (key !== 'android_metadata' && !Object.hasOwn(legacy, key) && !key.startsWith('personal_')) {
+      throw new Error('Unexpected schema object: ' + key);
+    }
+  }
+  if (expected === 6) {
+    await rejectRow(db, 'Reserved transaction ID on v6', "SELECT id FROM transactions WHERE id GLOB 'personal:*'");
+  }
   const fk = await db.getFirstAsync<{table:string;rowid:number}>('PRAGMA foreign_key_check');
   if (fk) throw new Error('Foreign key mismatch: '+fk.table+' row '+fk.rowid);
   const check = await db.getFirstAsync<{integrity_check:string}>('PRAGMA integrity_check(1)');
   if (check?.integrity_check !== 'ok') throw new Error('SQLite integrity: '+check?.integrity_check);
-  for (const [table,field] of [['transactions','amount_paise'],['account_transfers','amount_paise'],
-    ['commitment_payments','amount_paise'],['savings_contributions','amount_paise'],
-    ['commitment_payment_allocations','amount_paise'],['budget_period_allocations','limit_paise']]) {
-    await rejectRow(db,'Invalid paise in '+table,`SELECT id FROM ${table} WHERE typeof(${field})!='integer'
-      OR ${field} NOT BETWEEN 0 AND 9007199254740991`);
+  // Signed opening balances and rollover amounts are valid. All amounts must
+  // round-trip through JavaScript without fractional paise or precision loss.
+  const amounts = {
+    accounts: ['opening_balance_paise'],
+    transactions: ['amount_paise'],
+    account_transfers: ['amount_paise'],
+    financial_commitments: ['amount_paise'],
+    commitment_payments: ['amount_paise','interest_paid_paise','principal_paid_paise','unapplied_paise'],
+    commitment_payment_allocations: ['amount_paise','interest_paid_paise','principal_paid_paise'],
+    savings_goals: ['target_amount_paise'],
+    savings_contributions: ['amount_paise'],
+    budget_allocations: ['limit_paise'],
+    budget_periods: ['rollover_in_paise'],
+    budget_period_allocations: ['limit_paise','rollover_in_paise'],
+    income_plans: ['expected_amount_paise'],
+    income_targets: ['target_amount_paise'],
+  };
+  for (const [table, fields] of Object.entries(amounts)) {
+    const invalid = fields.map(field => {
+      const signed = field === 'opening_balance_paise' || field === 'rollover_in_paise';
+      return `typeof(${field})!='integer' OR ${field} NOT BETWEEN ${signed ? -Number.MAX_SAFE_INTEGER : 0} AND 9007199254740991`;
+    });
+    await rejectRow(db, 'Invalid paise in ' + table, 'SELECT id FROM ' + table + ' WHERE ' + invalid.join(' OR '));
   }
   await rejectRow(db,'Invalid commitment payment',`SELECT p.id FROM commitment_payments p
     LEFT JOIN transactions t ON t.id=p.transaction_id

@@ -9,39 +9,15 @@ require.extensions['.ts'] = (module, filename) => {
   }).outputText, filename);
 };
 
-const { initializeDatabase } = require('../src/core/database/index.ts');
-const { migratePersonal } = require('../src/core/database/personal.ts');
+const { checkKeys } = require('../src/core/database/personal.ts');
+const { fixture, setup } = require('../scripts/ledger-fixture.cjs');
 const { post, overview, history, todayLocal, paise, totals } = require('../src/core/personal.ts');
-async function fixture(t,options) {
-  const con = new DatabaseSync(':memory:');
-  t.after(() => con.close());
-  const db = {
-    execAsync: async sql => con.exec(sql),
-    runAsync: async (sql, ...args) => con.prepare(sql).run(...args),
-    getAllAsync: async (sql, ...args) => con.prepare(sql).all(...args),
-    getFirstAsync: async (sql, ...args) => con.prepare(sql).get(...args) ?? null,
-    async withTransactionAsync(fn) {
-      con.exec('BEGIN');
-      try { await fn(); con.exec('COMMIT'); }
-      catch (error) { con.exec('ROLLBACK'); throw error; }
-    },
-  };
-  await initializeDatabase(db,options);
-  con.exec("INSERT INTO accounts(id,name,type) VALUES ('a','A','cash'),('b','B','bank'),('c','C','credit')");
-  return db;
-}
-
-
 const now = todayLocal();
 const date = '2020-01-15';
 const open = (key='A',side='owe') => ({ key,action:'open',side,name:'Demo',account:'a',date,principal:500000,interest:0 });
 const pay = (key,version,principal,interest=0,agreement='A') => ({
   key, action:'pay',agreement,version,principal,interest,account:'b',date });
-async function setup(t) {
-  const db=await fixture(t);
-  await migratePersonal(db);
-  return db;
-}
+
 test('opening, settlement and history', async t=>{
   const db=await setup(t);
   await post(db,open());
@@ -73,14 +49,14 @@ test('v6 upgrade rolls back DDL and marker, retries, preserves legacy and refuse
     if(args[0]===7) throw Error('interrupted');
     return r;
   };
-  await assert.rejects(migratePersonal(db),/interrupted/);
+  await assert.rejects(init(db),/interrupted/);
   assert.equal(await count(db,'schema_migrations'),6);
   assert.equal(await db.getFirstAsync("SELECT name FROM sqlite_master WHERE name LIKE 'personal_%'"),null);
   db.runAsync=original;
   await db.execAsync('PRAGMA foreign_keys=OFF');
-  await assert.rejects(migratePersonal(db),/Foreign keys/);
-  await init(db,{personal:true});
-  await init(db,{personal:true});
+  await assert.rejects(checkKeys(db),/Foreign keys/);
+  await init(db);
+  await init(db);
   assert.equal(await count(db,'schema_migrations'),7);
   assert.deepEqual(await db.getAllAsync('SELECT * FROM transactions'),old);
   assert.equal((await monthly(db,'2020-01-01',now)).incomePaise,321);
@@ -196,8 +172,8 @@ test('invalid dates, credit, archived, amount and cross-domain protections',asyn
 });
 
 
-test('fresh v7, reserved IDs, incomplete schemas and failure inside a gross movement',async t=>{
-  const db=await fixture(t,{personal:true});
+test('upgraded v7, reserved IDs, incomplete schemas and failure inside a gross movement',async t=>{
+  const db=await setup(t);
   await assert.rejects(db.execAsync("INSERT INTO transactions(id,account_id,type,amount_paise,description,occurred_at) VALUES('personal:fake','a','income',5,'Demo','2020-01-01')"),/Missing personal operation/);
   await db.execAsync("CREATE TRIGGER fail BEFORE INSERT ON transactions BEGIN SELECT RAISE(ABORT,'injected'); END");
   await assert.rejects(post(db,open()),/injected/);
@@ -209,7 +185,7 @@ test('fresh v7, reserved IDs, incomplete schemas and failure inside a gross move
   await assert.rejects(post(db,{...open('B'),principal:Number.MAX_SAFE_INTEGER}),/safe integer/);
   assert.equal(await count(db,'transactions'),1);
   await db.execAsync('DROP TRIGGER personal_movement');
-  await assert.rejects(init(db,{personal:true}),/Missing personal_movement/);
+  await assert.rejects(init(db),/Missing personal_movement/);
 });
 
 test('interest correction on a settled receivable posts a signed income adjustment today',async t=>{

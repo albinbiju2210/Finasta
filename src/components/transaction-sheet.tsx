@@ -1,3 +1,5 @@
+import { PageHeader, sheetInsets } from '@/components/page-header';
+import { GlassGroup } from '@/components/glass-motion';
 import { palette as c, glass } from '@/constants/theme';
 import { GlassInput, GlassChoice as Chip } from '@/components/glass';
 import { router } from 'expo-router';
@@ -130,35 +132,34 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
   return (
     <Modal transparent animationType="fade" onRequestClose={dismiss}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={[s.overlay, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 12 }]}>
+        style={[s.overlay, sheetInsets(insets)]}>
         <Pressable accessible={false} onPress={dismiss} style={StyleSheet.absoluteFill} />
         <View style={s.sheet} accessibilityViewIsModal>
-          <View style={[ui.row, ui.between, s.header]}>
-            <Text accessibilityRole="header" style={ui.heading}>{title}</Text>
+          <PageHeader style={s.header} leading={<Text accessibilityRole="header" style={ui.heading}>{title}</Text>}>
             <Action light label={mode === 'details' ? 'Close' : 'Cancel'} disabled={busy} onPress={dismiss} />
-          </View>
+          </PageHeader>
           <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled" pointerEvents={busy ? 'none' : 'auto'}>
             {mode === 'filters' ? <>
               <Text style={ui.name}>Reporting period</Text>
-              <View style={ui.row}>
+              <GlassGroup style={ui.row}>
                 {(['This month', 'Last month', 'All dates'] as const).map(label => {
                   const range = label === 'All dates' ? { start: '', end: '' } : period(label === 'Last month');
                   return <Chip key={label} label={label} selected={filter.start === range.start && filter.end === range.end}
                     onPress={() => setFilter({ ...filter, ...range })} />;
                 })}
-              </View>
+              </GlassGroup>
               <Field label="From" hint="YYYY-MM-DD" value={filter.start} change={start => setFilter({ ...filter, start })} />
               <Field label="Through" hint="YYYY-MM-DD" value={filter.end} change={end => setFilter({ ...filter, end })} />
               {selection}
             </> : mode === 'edit' ? <>
-              <View style={ui.row}>
+              <GlassGroup style={ui.row}>
                 {(['expense', 'income'] as const).map(kind => (
                   <Chip key={kind} label={kind === 'expense' ? 'Expense' : 'Income'} selected={type === kind}
                     disabled={linked} onPress={() => {
                       if (type !== kind) { setQuery(''); setDraft({ ...draft, type: kind, category: '' }); }
                     }} />
                 ))}
-              </View>
+              </GlassGroup>
               {linked && <Text style={ui.body}>The linked payment controls the amount and type.</Text>}
               <Field label="Amount (₹)" hint="0.00" amount disabled={linked} value={draft.amount}
                 change={amount => setDraft({ ...draft, amount })} />

@@ -1,39 +1,71 @@
-import { install } from './ownership';
+import { install, transaction } from './ownership';
 import { setState } from '../report-source';
-import { migratePersonal, personalVersion, requirePreview } from './personal';
-
+import { applyPersonalMigration, checkKeys, diagnose, personalVersion } from './personal';
+import { verifyBacking } from './integrity';
+import { versions } from './legacy-schema';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-export const CURRENT_SCHEMA_VERSION = 6;
+export const DATABASE_NAME = 'finasta.db';
+export const CURRENT_SCHEMA_VERSION = personalVersion;
+const initializing = new WeakMap<SQLiteDatabase, Promise<void>>();
 
-export async function initializeDatabase(
-  database: SQLiteDatabase,
-  options?: { personal: true }
-): Promise<void> {
-  if (options?.personal) requirePreview(database);
+export function initializeDatabase(database: SQLiteDatabase): Promise<void> {
+  const active = initializing.get(database);
+  if (active) return active;
+  const pending = initialize(database).finally(() => initializing.delete(database));
+  initializing.set(database, pending);
+  return pending;
+}
+
+async function initialize(database: SQLiteDatabase) {
+  const file = database.databasePath?.split(/[\\/]/).pop();
+  if (file !== undefined && file !== ':memory:' && file !== DATABASE_NAME) {
+    throw new Error('Unexpected FINASTA database path. No migration attempted.');
+  }
   install(database);
   setState(database, 'starting');
   try {
-    if (options?.personal) {
-      await database.execAsync('PRAGMA foreign_keys = ON');
-      const existing = await database.getFirstAsync("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1");
-      if (existing) return await migratePersonal(database);
-    }
-    await initializeLegacy(database, options);
-    if (options?.personal) await migratePersonal(database);
-    else setState(database, 6);
+    // SQLite ignores foreign_keys changes inside a transaction.
+    await database.execAsync('PRAGMA foreign_keys = ON');
+    await transaction(database, async tx => {
+      await checkKeys(tx);
+      const version = await sourceVersion(tx);
+      // Never reseed or repair an existing v6/v7 database before inspecting it.
+      if (version < 6) await initializeLegacy(tx);
+      if (version < CURRENT_SCHEMA_VERSION) await applyPersonalMigration(tx);
+      const result = await diagnose(tx);
+      if (!result.ok) throw new Error(result.issue);
+      await verifyBacking(database);
+    });
+    setState(database, CURRENT_SCHEMA_VERSION);
   } catch (error) {
     setState(database, 'failed');
     throw error;
   }
 }
 
-async function initializeLegacy(database: SQLiteDatabase, options?: { personal: true }) {
-  const supported = options?.personal ? personalVersion : CURRENT_SCHEMA_VERSION;
-  // Enforce foreign-key relationships.
-  await database.execAsync('PRAGMA foreign_keys = ON;');
+async function sourceVersion(db: SQLiteDatabase) {
+  const objects = await db.getAllAsync<{name: string; type: string}>(
+    "SELECT name,type FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' AND name!='android_metadata'");
+  if (!objects.length) return 0;
+  const tables = new Set(objects.filter(row => row.type === 'table').map(row => row.name));
+  if (!tables.has('schema_migrations')) throw new Error('Unrecognized database without migration history.');
+  const history = await db.getAllAsync<{version: number; name: string}>(
+    'SELECT version,name FROM schema_migrations ORDER BY version');
+  const version = history.at(-1)?.version;
+  if (version && version > CURRENT_SCHEMA_VERSION) {
+    throw new Error(`This database requires schema version ${version}. Update FINASTA before opening this data.`);
+  }
+  if (!version || history.some((row, i) => row.version !== i + 1 || row.name !== versions[i])) {
+    throw new Error('Unexpected migration identity. Database left unchanged.');
+  }
+  if (version < 6 && ['accounts','transactions','categories','financial_commitments','commitment_payments']
+    .some(table => !tables.has(table))) throw new Error('Incomplete legacy database.');
+  return version;
+}
 
-  // Database schema migration history
+// Called only for new installs or a recognized pre-v6 history, inside the same transaction.
+async function initializeLegacy(database: SQLiteDatabase) {
   await database.execAsync(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version INTEGER PRIMARY KEY NOT NULL,
@@ -41,15 +73,6 @@ async function initializeLegacy(database: SQLiteDatabase, options?: { personal: 
       applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
   `);
-
-  const futureSchema = await database.getFirstAsync<{ version: number }>(
-    'SELECT MAX(version) AS version FROM schema_migrations'
-  );
-  if ((futureSchema?.version ?? 0) > supported) {
-    throw new Error(
-      `This database requires schema version ${futureSchema?.version}; this app supports up to ${supported}. Update FINASTA before opening this data.`
-    );
-  }
 
   // Accounts
   await database.execAsync(`

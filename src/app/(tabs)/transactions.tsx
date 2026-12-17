@@ -1,3 +1,4 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { Lens } from '@/components/liquid';
 import { palette as c } from '@/constants/theme';
 import { GlassScreen, GlassInput, FinancialSummaryCard } from '@/components/glass';
@@ -72,14 +73,13 @@ export default function TransactionsScreen() {
 
   return (
     <GlassScreen tab edges={['top', 'left', 'right']}>
-      <SectionList ref={list} sections={view.sections} stickySectionHeadersEnabled={false}
+      <SectionList {...pageScrollProps} ref={list} sections={view.sections} stickySectionHeadersEnabled={false}
         keyExtractor={item => item.id} keyboardShouldPersistTaps="handled"
         contentContainerStyle={[ui.page, s.list]}
         ListHeaderComponent={<View style={s.header}>
-          <View style={[ui.row, ui.between]}>
-            <Text accessibilityRole="header" style={ui.title}>Transactions</Text>
+          <PageHeader leading={<Text accessibilityRole="header" style={ui.title}>Transactions</Text>}>
             <Action label="+ Add" onPress={() => setSheet('add')} />
-          </View>
+          </PageHeader>
           <Text style={ui.body}>Review income and spending across your accounts.</Text>
           <FinancialSummaryCard>
             <View style={[ui.row, ui.between]}>
@@ -121,10 +121,9 @@ export default function TransactionsScreen() {
             ))}
           </View>
           {!!selected && <Text style={ui.body}>{selected}</Text>}
-          <View style={[ui.row, ui.between]}>
-            <Text accessibilityRole="header" style={ui.heading}>History · {view.count}</Text>
+          <PageHeader leading={<Text accessibilityRole="header" style={ui.heading}>History · {view.count}</Text>}>
             {filtered && <Action light label="Reset all" onPress={reset} />}
-          </View>
+          </PageHeader>
         </View>}
         renderSectionHeader={({ section }) => <Text style={s.day}>{dateTitle(section.title)}</Text>}
         renderItem={({ item }) => <Row item={item} open={() => setSheet(item)} />}

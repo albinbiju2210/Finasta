@@ -1,7 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { setState } from '../report-source';
 import { checkLegacy, inspectLedger, verifyBacking } from './integrity';
-import { install } from './ownership';
+import { root } from './ownership';
 
 const immutable = ['personal_requests', 'personal_parties', 'personal_agreements',
   'personal_revisions', 'personal_operations'].map(table => `
@@ -317,17 +317,6 @@ ${['commitment_payments','savings_contributions'].map(table => ['INSERT','UPDATE
 `).join('')).join('')}
 `;
 
-export const previewName = 'finasta-debt-v7-hardened-preview.db';
-
-// Production activation needs a separately approved backup and restore rehearsal.
-// In-memory test adapters have no Expo path. All Expo files are allowlisted.
-export function requirePreview(db: SQLiteDatabase) {
-  const file = db.databasePath?.split(/[\\/]/).pop();
-  if (file !== undefined && file !== ':memory:' && file !== previewName) {
-    throw new Error('Migration disabled outside the isolated preview. A verified backup and restore are required.');
-  }
-}
-
 export const personalVersion = 7;
 const name = 'personal_debts_receivables_ledger';
 
@@ -348,27 +337,11 @@ export async function diagnose(db: SQLiteDatabase) {
   }
 }
 
-export async function migratePersonal(db: SQLiteDatabase) {
-  requirePreview(db);
-  install(db);
-  setState(db, 'starting');
-  try {
-    await checkKeys(db);
-    await db.withTransactionAsync(async () => {
-      const last = await db.getFirstAsync<{version:number}>('SELECT max(version) version FROM schema_migrations');
-      if (last?.version !== 7) {
-        await checkLegacy(db, 6);
-        await db.execAsync(schema);
-        await db.execAsync(guards);
-        await db.runAsync('INSERT INTO schema_migrations(version,name) VALUES (?,?)', personalVersion, name);
-      }
-      const result = await diagnose(db);
-      if (!result.ok) throw new Error(result.issue);
-    });
-    await verifyBacking(db);
-    setState(db, 7);
-  } catch (error) {
-    setState(db, 'failed');
-    throw error;
-  }
+// Only the schema owner may run these statements, within its existing transaction.
+export async function applyPersonalMigration(db: SQLiteDatabase) {
+  if (root(db) === db) throw new Error('Migration requires an owned transaction.');
+  await checkLegacy(db, 6);
+  await db.execAsync(schema);
+  await db.execAsync(guards);
+  await db.runAsync('INSERT INTO schema_migrations(version,name) VALUES (?,?)', personalVersion, name);
 }

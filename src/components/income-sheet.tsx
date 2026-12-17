@@ -1,3 +1,4 @@
+import { GlassGroup } from '@/components/glass-motion';
 import { useRef, useState, type ReactNode } from 'react';
 import { Text, View } from 'react-native';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -92,12 +93,12 @@ export function IncomeSheet({ mode, close, saved, today, from, to }: {
       {field('amount', target ? 'Target amount (₹)' : 'Expected amount (₹)', '0.00')}
       {target ? <>
         <Text style={ui.body}>Target period</Text>
-        <View style={ui.row}>{periods.map(p => <GlassChoice key={p} label={p} capitalize selected={period === p}
-          onPress={() => choose(p)} />)}</View>
+        <GlassGroup style={ui.row}>{periods.map(p => <GlassChoice key={p} label={p} capitalize selected={period === p}
+          onPress={() => choose(p)} />)}</GlassGroup>
       </> : <>
         <Text style={ui.body}>Frequency</Text>
-        <View style={ui.row}>{cycles.map(cycle => <GlassChoice key={cycle} label={cycle} selected={form.cycle === cycle}
-          capitalize onPress={() => set({ ...form, cycle })} />)}</View>
+        <GlassGroup style={ui.row}>{cycles.map(cycle => <GlassChoice key={cycle} label={cycle} selected={form.cycle === cycle}
+          capitalize onPress={() => set({ ...form, cycle })} />)}</GlassGroup>
         <Text style={ui.meta}>{irregular ? 'Irregular amounts are for reference only and excluded from forecasts.' :
           'Enter the estimate per occurrence. This creates no transaction.'}</Text>
       </>}
@@ -105,8 +106,8 @@ export function IncomeSheet({ mode, close, saved, today, from, to }: {
       {!one && field('end', target && period === 'custom' ? 'End date' : 'End date (optional)', 'YYYY-MM-DD')}
       {!target && <>
         <Text style={ui.body}>Source type</Text>
-        <View style={ui.row}>{sources.map(source => <GlassChoice key={source} label={source} capitalize
-          selected={form.source === source} onPress={() => set({ ...form, source })} />)}</View>
+        <GlassGroup style={ui.row}>{sources.map(source => <GlassChoice key={source} label={source} capitalize
+          selected={form.source === source} onPress={() => set({ ...form, source })} />)}</GlassGroup>
         {field('description', 'Description / notes', 'Optional')}
       </>}
       {plan && <Text style={ui.meta}>Changes also affect past estimates. Recorded transactions stay unchanged.</Text>}

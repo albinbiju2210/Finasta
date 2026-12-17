@@ -1,3 +1,4 @@
+import { GlassGroup } from '@/components/glass-motion';
 import { router } from 'expo-router';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Platform, Text, View } from 'react-native';
@@ -133,10 +134,10 @@ export function Categories({ report }: { report: Report }) {
   const groups = [...report.current.groups[kind].values()].sort((a, b) => b.amount - a.amount);
   const adjusted = groups.some(item => item.amount < 0);
   return <GlassCard>
-    <View style={ui.row}>
+    <GlassGroup style={ui.row}>
       <GlassChoice label="Expenses" selected={kind === 'expense'} onPress={() => choose('expense')} />
       <GlassChoice label="Income" selected={kind === 'income'} onPress={() => choose('income')} />
-    </View>
+    </GlassGroup>
     {adjusted && <Text style={ui.meta}>Negative amounts reflect interest corrections. Shares are hidden for net credits.</Text>}
     <Row label="Range total" value={money(total)} />
     {report.span.previous && <Text style={ui.meta}>Changes vs {dates(report.span.previous)}</Text>}

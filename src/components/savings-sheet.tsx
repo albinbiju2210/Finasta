@@ -1,3 +1,4 @@
+import { GlassGroup } from '@/components/glass-motion';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -206,8 +207,8 @@ export function SavingsSheet({ task, close, saved }: Props) {
         <Field label="Target date (optional)" hint="YYYY-MM-DD" value={date} onChange={setDate} />
         <Field label="Description (optional)" hint="What are you saving for?" value={description} onChange={setDescription} />
         <Text style={ui.name}>Icon</Text>
-        <View style={ui.row}>{goalIcons.map(item =>
-          <GlassChoice key={item} label={item} selected={icon === item} onPress={() => setIcon(item)} />)}</View>
+        <GlassGroup style={ui.row}>{goalIcons.map(item =>
+          <GlassChoice key={item} label={item} selected={icon === item} onPress={() => setIcon(item)} />)}</GlassGroup>
       </> : mode !== 'details' && mode !== 'contribute' && <>
         <Text style={ui.heading}>{goal?.name}</Text>
         <Text style={ui.body}>{explanation[mode]}</Text>

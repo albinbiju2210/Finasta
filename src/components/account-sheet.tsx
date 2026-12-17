@@ -1,3 +1,5 @@
+import { PageHeader, sheetInsets } from '@/components/page-header';
+import { GlassGroup } from '@/components/glass-motion';
 import { palette as c, glass } from '@/constants/theme';
 import { GlassInput, GlassChoice } from '@/components/glass';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -65,14 +67,13 @@ export function AccountSheet({ mode, account, onClose, onSaved }: SheetProps) {
   return (
     <Modal transparent animationType="fade" onRequestClose={close}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={[s.overlay, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 }]}>
+        style={[s.overlay, sheetInsets(insets)]}>
         <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={close} />
         <View style={s.sheet} accessibilityViewIsModal>
           <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
-            <View style={[ui.row, ui.between]}>
-              <Text accessibilityRole="header" style={ui.heading}>{title}</Text>
+            <PageHeader leading={<Text accessibilityRole="header" style={ui.heading}>{title}</Text>}>
               <Action light label="Cancel" disabled={busy} onPress={close} />
-            </View>
+            </PageHeader>
             {mode === 'archive' ? <>
               <Text style={ui.name}>{account.name}</Text>
               <Text style={ui.body}>{account.archived_at
@@ -86,12 +87,12 @@ export function AccountSheet({ mode, account, onClose, onSaved }: SheetProps) {
               </View>
               {mode === 'rename' ? <Text style={ui.body}>Account type and opening balance stay unchanged.</Text> : <>
                 <Text style={ui.name}>Account type</Text>
-                <View style={ui.row}>
+                <GlassGroup style={ui.row}>
                   {types.map(key => (
                     <GlassChoice key={key} radio selected={key === type} style={s.option}
                       disabled={busy} onPress={() => setType(key)} label={kinds[key].label} />
                   ))}
-                </View>
+                </GlassGroup>
                 <View style={ui.group}>
                   <Text style={ui.name}>Opening balance (₹)</Text>
                   <GlassInput accessibilityLabel="Opening balance in rupees" style={s.input} keyboardType="decimal-pad"
@@ -112,9 +113,9 @@ export function AccountSheet({ mode, account, onClose, onSaved }: SheetProps) {
 }
 
 const s = StyleSheet.create({
-  overlay: { flex: 1, backgroundColor: c.scrim, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14 },
+  overlay: { flex: 1, backgroundColor: c.scrim, alignItems: 'center', justifyContent: 'center' },
   sheet: { width: '100%', maxWidth: 480, maxHeight: '100%', ...glass.sheet, overflow: 'hidden' },
-  content: { gap: 16, padding: 20 },
+  content: { gap: 16, paddingHorizontal: 16, paddingVertical: 12 },
   option: { flexGrow: 1, flexBasis: '42%', paddingHorizontal: 8 },
   input: { ...glass.input },
 });

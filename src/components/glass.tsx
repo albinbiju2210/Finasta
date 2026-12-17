@@ -1,3 +1,4 @@
+import { useGlassSlot } from './glass-motion';
 import { useState } from 'react';
 import { Platform, Pressable, Text, TextInput, View, type TextInputProps, type ViewProps } from 'react-native';
 import { glass, liquid, palette, type as typography } from '@/constants/theme';
@@ -50,14 +51,16 @@ export function GlassChoice({ label, selected, onPress, disabled, radio, capital
   label: string; selected: boolean; onPress: () => void; disabled?: boolean;
   radio?: boolean; capitalize?: boolean; style?: ViewProps['style'];
 }) {
+  const onLayout = useGlassSlot(selected);
   return (
-    <Pressable accessibilityRole={radio ? 'radio' : 'button'} disabled={disabled}
+    <Pressable onLayout={onLayout} accessibilityRole={radio ? 'radio' : 'button'} disabled={disabled}
       accessibilityLabel={label} accessibilityState={radio ? { checked: selected, disabled } : { selected, disabled }}
       onPress={onPress} style={({ pressed }) => [glass.choice, style, (pressed || disabled) && { opacity: 0.65 }]}>
-      <Lens layer={selected ? 'segment' : 'choice'} />
+      {(!onLayout || !selected) && <Lens layer={selected ? 'segment' : 'choice'} />}
+      {onLayout && selected && <Text style={{ position: 'absolute', left: 3, fontSize: 11, color: palette.text }}>✓</Text>}
       <Text style={{ color: selected ? palette.text : palette.textSecondary, fontSize: 14,
-        fontWeight: selected ? '700' : '500', textTransform: capitalize ? 'capitalize' : 'none' }}>
-        {selected ? '✓ ' : ''}{label}
+        fontWeight: onLayout ? '600' : selected ? '700' : '500', textTransform: capitalize ? 'capitalize' : 'none' }}>
+        {!onLayout && selected ? '✓ ' : ''}{label}
       </Text>
     </Pressable>
   );
@@ -70,7 +73,7 @@ export function GlassButton({ label, onPress, light, disabled, destructive }: {
   return (
     <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress}
       accessibilityState={{ disabled }}
-      style={({ pressed }) => [glass.button, light && { backgroundColor: 'transparent' }, destructive && glass.destructive,
+      style={({ pressed }) => [glass.button, { maxWidth: '100%' }, light && { backgroundColor: 'transparent' }, destructive && glass.destructive,
         (pressed || disabled) && { opacity: 0.7 }]}>
       {light && !destructive && <Lens layer="control" />}
       <Text style={[typography.body, { color, fontWeight: '600', textAlign: 'center' }]}>{label}</Text>

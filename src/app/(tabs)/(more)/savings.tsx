@@ -1,3 +1,5 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
+import { GlassGroup } from '@/components/glass-motion';
 import { useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SymbolView } from 'expo-symbols';
@@ -130,12 +132,11 @@ export default function SavingsScreen() {
   }, [load]));
   const visible = data?.goals.filter(goal => groupFor(goal) === group) ?? [];
 
-  return <GlassScreen tab edges={[]}>
-    <ScrollView ref={scroll} contentContainerStyle={ui.page} keyboardShouldPersistTaps="handled">
-      <View style={[ui.row, ui.between]}>
-        <Text accessibilityRole="header" style={[ui.title, s.title]}>Savings goals</Text>
+  return <GlassScreen tab edges={['left', 'right']}>
+    <ScrollView {...pageScrollProps} ref={scroll} contentContainerStyle={ui.page} keyboardShouldPersistTaps="handled">
+      <PageHeader leading={<Text accessibilityRole="header" style={[ui.title, s.title]}>Savings goals</Text>}>
         <Action label="+ New goal" onPress={() => setTask({ kind: 'create' })} disabled={!data || error} />
-      </View>
+      </PageHeader>
       {!!message && <Text accessibilityLiveRegion="polite" style={ui.success}>{message}</Text>}
       {error ? <GlassCard>
         <Text accessibilityRole="alert" style={ui.error}>Could not refresh savings. Reload before making another change.</Text>
@@ -143,10 +144,10 @@ export default function SavingsScreen() {
       </GlassCard> : !data ? <ActivityIndicator accessibilityLabel="Loading goals" color={c.text} /> : <>
         <Overview totals={data.totals} />
         <Text style={ui.meta}>Only recorded contributions count. Tracking savings leaves account balances unchanged.</Text>
-        {data.goals.length > 0 && <View style={s.filters}>
+        {data.goals.length > 0 && <GlassGroup style={s.filters}>
           {groups.map(item => <GlassChoice key={item} label={item} selected={item === group}
             onPress={() => { setGroup(item); setMessage(''); }} />)}
-        </View>}
+        </GlassGroup>}
         {!visible.length ? <GlassCard style={ui.center}>
           <SymbolView name={icons.Goal} size={32} tintColor={c.text} />
           <Text style={ui.heading}>{!data.goals.length ? 'Your first savings goal' : 'No ' + group.toLowerCase() + ' goals'}</Text>

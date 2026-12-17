@@ -47,6 +47,8 @@ function createFacade(connection, beforeExec = () => {}, afterRun = () => {}) {
   };
 }
 
+const { createV6 } = require('../scripts/ledger-fixture.cjs');
+
 const V5_TRIGGERS = [
   'account_transfers_credit_insert',
   'account_transfers_credit_update',
@@ -82,7 +84,7 @@ async function removeVersion6(database) {
 async function createVersion4Fixture() {
   const connection = new DatabaseSync(':memory:');
   const database = createFacade(connection);
-  await initializeDatabase(database);
+  await createV6(database);
   await database.runAsync(
     `INSERT INTO accounts (id, name, type, opening_balance_paise)
      VALUES ('fixture-account', 'Fixture account', 'bank', 998877)`
@@ -110,7 +112,7 @@ async function createVersion4Fixture() {
 async function createVersion5Fixture() {
   const connection = new DatabaseSync(':memory:');
   const database = createFacade(connection);
-  await initializeDatabase(database);
+  await createV6(database);
   await database.runAsync(
     `INSERT INTO accounts (id, name, type, opening_balance_paise)
      VALUES ('fixture-account', 'Fixture account', 'bank', 998877)`

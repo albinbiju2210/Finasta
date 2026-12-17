@@ -1,3 +1,5 @@
+import { Action } from '@/components/account-ui';
+import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { Lens } from '@/components/liquid';
 import { GlassScreen } from '@/components/glass';
 import { palette as c, glass, type as typography } from '@/constants/theme';
@@ -44,8 +46,8 @@ export default function TransferDetailsScreen() {
 
   return (
     <GlassScreen>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Pressable accessibilityRole="button" onPress={() => router.back()} style={styles.backButton}><Text style={styles.backText}>‹ Back</Text></Pressable>
+      <ScrollView {...pageScrollProps} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <PageHeader style={{ marginBottom: 18 }} leading={<Action light label="‹ Back" onPress={() => router.back()} />} />
         {loading ? <ActivityIndicator color={LINK} size="large" /> : error ? <Text style={styles.title}>{error}</Text> : transfer ? (
           <>
             <Text style={styles.brand}>FINASTA · TRANSFER</Text>
@@ -82,9 +84,7 @@ function RelatedTransfer({ label, transferId }: { label: string; transferId: str
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 24, paddingBottom: 48, width: '100%', maxWidth: 700, alignSelf: 'center' },
-  backButton: { alignSelf: 'flex-start', paddingVertical: 8, paddingRight: 12, marginBottom: 18 },
-  backText: { color: LINK, fontWeight: '700', fontSize: 15 },
+  content: { ...glass.content, paddingBottom: 48 },
   brand: { color: LINK, fontSize: 12, fontWeight: '600', letterSpacing: 2.5, marginBottom: 10 },
   title: { color: NAVY, fontSize: 29, fontWeight: '700' },
   subtitle: { color: MUTED, fontSize: 14, marginTop: 7 },

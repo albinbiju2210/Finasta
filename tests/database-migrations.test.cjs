@@ -161,8 +161,8 @@ if (DatabaseSync) {
   test('refuses to open a database marked with a newer schema version', async () => {
     const { connection, database } = createLegacyDatabase();
     try {
-      connection.prepare('INSERT INTO schema_migrations (version, name) VALUES (7, ?)').run('future_schema');
-      await assert.rejects(initializeDatabase(database), /requires schema version 7/);
+      connection.prepare('INSERT INTO schema_migrations (version, name) VALUES (8, ?)').run('future_schema');
+      await assert.rejects(initializeDatabase(database), /requires schema version 8/);
       assert.equal(connection.prepare('SELECT COUNT(*) AS count FROM accounts').get().count, 1);
       assert.equal(connection.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get().count, 2);
       assert.equal(connection.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'account_transfers'").get(), undefined);
@@ -270,7 +270,7 @@ if (DatabaseSync) {
           .prepare('SELECT version FROM schema_migrations ORDER BY version')
           .all()
           .map((row) => row.version),
-        [1, 2, 3, 4, 5, 6]
+        [1, 2, 3, 4, 5, 6, 7]
       );
       assert.equal(
         connection.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'account_transfers'").get().count,

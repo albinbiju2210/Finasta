@@ -1,4 +1,5 @@
-import { palette as c, type as typography } from '@/constants/theme';
+import { PageHeader, pageScrollProps } from '@/components/page-header';
+import { glass, palette as c, type as typography } from '@/constants/theme';
 import { GlassScreen, GlassCard } from '@/components/glass';
 import Constants from 'expo-constants';
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -11,9 +12,9 @@ const details = [
 
 export default function SettingsScreen() {
   return (
-    <GlassScreen tab edges={[]}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={typography.heading}>Application information</Text>
+    <GlassScreen tab edges={['left', 'right']}>
+      <ScrollView {...pageScrollProps} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <PageHeader leading={<Text accessibilityRole="header" style={typography.heading}>Application information</Text>} />
         <GlassCard style={{ gap: 22 }}>
           {details.map(([name, value]) => (
             <View key={name} style={styles.row}>
@@ -28,7 +29,7 @@ export default function SettingsScreen() {
 }
 
 const styles = StyleSheet.create({
-  content: { width: '100%', maxWidth: 800, alignSelf: 'center', padding: 16, gap: 16 },
+  content: { ...glass.content, gap: 16 },
   row: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 },
   name: { fontSize: 15, color: c.textSecondary },
   value: { fontSize: 15, fontWeight: '600', color: c.text },

@@ -1,3 +1,4 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { Lens } from '@/components/liquid';
 import { palette as c, glass, type as typography } from '@/constants/theme';
 import { GlassScreen, GlassInput, GlassChoice } from '@/components/glass';
@@ -137,11 +138,10 @@ export default function TransfersScreen() {
 
   return (
     <GlassScreen>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <View style={styles.actions}>
+      <ScrollView {...pageScrollProps} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <PageHeader leading={<Text accessibilityRole="header" style={styles.title}>Transfers</Text>}>
           <Action light label="‹ Back" onPress={() => router.canGoBack() ? router.back() : router.replace('/accounts')} />
-        </View>
-        <Text style={styles.title}>Transfers</Text>
+        </PageHeader>
         <Text style={styles.subtitle}>Move money between your accounts. Transfers do not count as income or spending.</Text>
 
         <View style={styles.card}>
@@ -165,7 +165,9 @@ export default function TransfersScreen() {
           {editing ? <Pressable accessibilityRole="button" onPress={resetForm} style={styles.cancelButton}><Text style={styles.cancelText}>Cancel correction</Text></Pressable> : null}
         </View>
 
-        <View style={styles.historyHeader}><Text style={styles.sectionTitle}>Transfer history</Text><Text style={styles.count}>{transfers.length}</Text></View>
+        <PageHeader style={styles.historyHeader} leading={<Text style={styles.sectionTitle}>Transfer history</Text>}>
+          <Text style={styles.count}>{transfers.length}</Text>
+        </PageHeader>
         {loading ? <ActivityIndicator color={LINK} /> : transfers.length === 0 ? <View style={styles.empty}><Lens layer="row" /><Text style={styles.emptyTitle}>No transfers yet</Text><Text style={styles.subtitle}>Transfers between your accounts will appear here.</Text></View> : transfers.map((transfer) => (
           <View key={transfer.id} style={[styles.transferCard, transfer.status === 'voided' && styles.voidedCard]}>
             <Lens layer="row" />
@@ -186,7 +188,7 @@ export default function TransfersScreen() {
 }
 
 const styles = StyleSheet.create({
-  content: { padding: 24, paddingBottom: 48, width: '100%', maxWidth: 760, alignSelf: 'center' },
+  content: { ...glass.content, paddingBottom: 48 },
   brand: { color: LINK, fontSize: 12, fontWeight: '600', letterSpacing: 3, marginBottom: 8 },
   title: typography.title,
   subtitle: { color: MUTED, fontSize: 14, lineHeight: 21, marginTop: 6 },
@@ -201,7 +203,7 @@ const styles = StyleSheet.create({
   primaryText: { color: c.primaryForeground, fontWeight: '700' },
   cancelButton: { padding: 13, alignItems: 'center' },
   cancelText: { color: MUTED, fontWeight: '700' },
-  historyHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 30, marginBottom: 12 },
+  historyHeader: { marginTop: 30, marginBottom: 12 },
   count: { color: MUTED },
   empty: { ...glass.card, padding: 20 },
   emptyTitle: { color: NAVY, fontSize: 16, fontWeight: '700' },

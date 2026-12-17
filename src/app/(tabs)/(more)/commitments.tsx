@@ -1,3 +1,5 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
+import { GlassGroup } from '@/components/glass-motion';
 import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useRef, useState, type ComponentRef } from 'react';
@@ -67,12 +69,11 @@ export default function CommitmentsScreen() {
   const [notice, setNotice] = useState('');
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const rows = group === 'Active' ? data?.active : group === 'Archived' ? data?.archived : data?.completed;
-  return <GlassScreen tab edges={[]}>
-    <ScrollView ref={scroll} contentContainerStyle={ui.page}>
-      <View style={[ui.row, ui.between]}>
-        <Text style={s.title} accessibilityRole="header">Overview</Text>
+  return <GlassScreen tab edges={['left', 'right']}>
+    <ScrollView {...pageScrollProps} ref={scroll} contentContainerStyle={ui.page}>
+      <PageHeader leading={<Text style={s.title} accessibilityRole="header">Overview</Text>}>
         <Action label="+ Add commitment" onPress={() => setTask({ kind: 'new' })} />
-      </View>
+      </PageHeader>
       {!!notice && <Text style={ui.success} accessibilityLiveRegion="polite">{notice}</Text>}
       {!data || failed ? <Loading failed={failed} refresh={refresh} /> : <>
         <FinancialSummaryCard>
@@ -95,8 +96,8 @@ export default function CommitmentsScreen() {
         </GlassCard> : <>
           <Deadlines title="Overdue" rows={data.overdue} />
           <Deadlines title="Next 30 days" rows={data.upcoming} />
-          <View style={s.filters}>{groups.map(label => <GlassChoice key={label} label={label} selected={label === group}
-            onPress={() => { setGroup(label); setNotice(''); }} />)}</View>
+          <GlassGroup style={s.filters}>{groups.map(label => <GlassChoice key={label} label={label} selected={label === group}
+            onPress={() => { setGroup(label); setNotice(''); }} />)}</GlassGroup>
           {!rows?.length && <Text style={ui.body}>No {group.toLowerCase()} commitments.</Text>}
           {rows?.map(item => <Card key={item.id} item={item} manage={setTask} />)}
         </>}

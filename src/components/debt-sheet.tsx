@@ -1,3 +1,4 @@
+import { GlassGroup } from '@/components/glass-motion';
 import { useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -115,11 +116,11 @@ export function DebtSheet({ data, edit, agreement, side, close, done }: {
       {opening ? <>
         <Text style={ui.body}>{side === 'owe' ? 'Lender' : 'Borrower'}</Text>
         {data.parties.length > 8 && field('Find person',search,searchFor)}
-        {!!data.parties.length && <View style={ui.row}>
+        {!!data.parties.length && <GlassGroup style={ui.row}>
           <GlassChoice label="New person" selected={!party} onPress={() => choose('')} />
           {people.slice(0,8).map(p => <GlassChoice key={p.party_id} style={{maxWidth:"100%"}} label={p.name + ' · ' + p.party_id.slice(-4)}
             selected={party === p.party_id} onPress={() => choose(p.party_id)} />)}
-        </View>}
+        </GlassGroup>}
         {!party && field('Person name',name,rename,'Full name')}
       </> : <>
         <Text style={ui.name}>{person}</Text>
@@ -140,8 +141,8 @@ export function DebtSheet({ data, edit, agreement, side, close, done }: {
           <Text style={ui.meta}>Enter actual interest only. For interest alone, set principal to 0. No automatic accrual.</Text>
         </>}
         <Text style={ui.body}>Account</Text>
-        <View style={ui.row}>{data.accounts.map(a => <GlassChoice key={a.id} style={{maxWidth:"100%"}} label={a.name}
-          selected={account === a.id} onPress={() => select(a.id)} />)}</View>
+        <GlassGroup style={ui.row}>{data.accounts.map(a => <GlassChoice key={a.id} style={{maxWidth:"100%"}} label={a.name}
+          selected={account === a.id} onPress={() => select(a.id)} />)}</GlassGroup>
         {!data.accounts.length && <Text style={ui.error}>Create or restore a cash, bank or wallet account first.</Text>}
         {!original && field('Movement date',date,changeDate,'YYYY-MM-DD')}
       </>}

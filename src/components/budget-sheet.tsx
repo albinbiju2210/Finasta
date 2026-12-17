@@ -1,3 +1,4 @@
+import { PageHeader, sheetInsets } from '@/components/page-header';
 import { palette as c, glass } from '@/constants/theme';
 import { GlassInput } from '@/components/glass';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -20,13 +21,12 @@ export function Sheet({ title, children, close, footer, busy }: {
   return (
     <Modal transparent animationType="fade" onRequestClose={close}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined}
-        style={[s.overlay, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 12 }]}>
+        style={[s.overlay, sheetInsets(insets)]}>
         <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={close} />
         <View style={s.sheet} accessibilityViewIsModal>
-          <View style={[ui.row, ui.between, s.header]}>
-            <Text accessibilityRole="header" style={[ui.heading, ui.flex]}>{title}</Text>
+          <PageHeader style={s.header} leading={<Text accessibilityRole="header" style={ui.heading}>{title}</Text>}>
             <Action label={footer ? 'Cancel' : 'Close'} light disabled={busy} onPress={close} />
-          </View>
+          </PageHeader>
           <ScrollView keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled" contentContainerStyle={s.body}>{children}</ScrollView>
           {footer && <View style={s.footer}>{footer}</View>}
         </View>
@@ -202,9 +202,9 @@ export function BudgetSheet({ task, close, saved }: {
 }
 
 const s = StyleSheet.create({
-  overlay: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: c.scrim, paddingHorizontal: 12 },
+  overlay: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: c.scrim },
   sheet: { width: '100%', maxWidth: 520, maxHeight: '100%', ...glass.sheet, overflow: 'hidden' },
-  header: { padding: 14, borderBottomWidth: 1, borderColor: c.border },
+  header: { paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1, borderColor: c.border },
   body: { padding: 18, gap: 14 },
   footer: { padding: 14, gap: 8, borderTopWidth: 1, borderColor: c.border },
   input: { ...glass.input },

@@ -173,7 +173,18 @@ export function Lens({ layer = 'control' }: { layer?: LiquidLayer }) {
     if (!host || !el) return;
     const hover = matchMedia('(any-hover: hover) and (any-pointer: fine) and (prefers-reduced-motion: no-preference)');
     let frame = 0;
-    let x = 0, y = 0;
+    let x = 0, y = 0, shineX = 0, shineY = 0;
+    const reflect = () => {
+      const rect = host.getBoundingClientRect();
+      const dx = x - shineX, dy = y - shineY;
+      const settled = Math.abs(dx) + Math.abs(dy) < 0.5;
+      shineX += settled ? dx : dx * 0.32;
+      shineY += settled ? dy : dy * 0.32;
+      el.style.setProperty('--shine', (shineX - rect.left) + 'px');
+      el.style.setProperty('--shine-y', (shineY - rect.top) + 'px');
+      el.dataset.lit = 'true';
+      frame = settled ? 0 : requestAnimationFrame(reflect);
+    };
     const reset = () => {
       cancelAnimationFrame(frame);
       frame = 0;
@@ -188,14 +199,8 @@ export function Lens({ layer = 'control' }: { layer?: LiquidLayer }) {
       }
       x = event.clientX;
       y = event.clientY;
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        const rect = host.getBoundingClientRect();
-        el.style.setProperty('--shine', (x - rect.left) + 'px');
-        el.style.setProperty('--shine-y', (y - rect.top) + 'px');
-        el.dataset.lit = 'true';
-      });
+      if (!el.dataset.lit) { shineX = x; shineY = y; }
+      if (!frame) frame = requestAnimationFrame(reflect);
     };
     host.addEventListener('pointermove', move);
     host.addEventListener('pointerleave', reset);

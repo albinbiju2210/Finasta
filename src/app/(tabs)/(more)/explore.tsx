@@ -1,3 +1,4 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { Lens } from '@/components/liquid';
 import { GlassScreen } from '@/components/glass';
 import { palette as c, glass } from '@/constants/theme';
@@ -17,11 +18,13 @@ const tools = [
 export default function MoreScreen() {
   return (
     <GlassScreen tab edges={['top', 'left', 'right']}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView {...pageScrollProps} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.hero}>
           <Lens layer="balance" />
-          <Text style={styles.brand}>FINASTA</Text>
-          <Text accessibilityRole="header" style={styles.title}>More</Text>
+          <PageHeader leading={<View style={{ gap: 12 }}>
+            <Text style={styles.brand}>FINASTA</Text>
+            <Text accessibilityRole="header" style={styles.title}>More</Text>
+          </View>} />
         </View>
         <View style={styles.card}>
           <Lens layer="trend" />
@@ -47,7 +50,7 @@ export default function MoreScreen() {
 }
 
 const styles = StyleSheet.create({
-  content: { width: '100%', maxWidth: 800, alignSelf: 'center', padding: 16, gap: 16, paddingBottom: 40 },
+  content: { ...glass.content, gap: 16, paddingBottom: 40 },
   hero: {
     ...glass.hero,
     padding: 24, gap: 12,

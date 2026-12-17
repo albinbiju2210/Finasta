@@ -1,3 +1,4 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useState } from 'react';
@@ -53,8 +54,8 @@ export default function PaymentScreen() {
 
   return <GlassScreen>
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView key={receipt ? 'receipt' : 'form'} contentContainerStyle={ui.page} keyboardShouldPersistTaps="handled">
-        <View style={ui.row}><Action label="‹ Back" light onPress={back} disabled={busy} /></View>
+      <ScrollView {...pageScrollProps} key={receipt ? 'receipt' : 'form'} contentContainerStyle={ui.page} keyboardShouldPersistTaps="handled">
+        <PageHeader leading={<Action label="‹ Back" light onPress={back} disabled={busy} />} />
         {receipt ? <>
           <Text accessibilityLiveRegion="polite" style={ui.success}>Payment recorded.</Text>
           <FinancialSummaryCard>

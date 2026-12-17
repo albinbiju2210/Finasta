@@ -1,3 +1,5 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
+import { GlassGroup } from '@/components/glass-motion';
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, BackHandler, ScrollView, Text, View } from 'react-native';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -7,7 +9,6 @@ import { FinancialSummaryCard, GlassCard, GlassChoice, GlassInput, GlassScreen }
 import { DebtSheet, type Edit } from '@/components/debt-sheet';
 import { history, overview, state, gross, type Agreement, type Movement, type Side } from '@/core/personal';
 import { acknowledge, pending, resume } from '@/core/pending';
-import { personalEnabled } from '@/core/report-source';
 import { glass, palette as c } from '@/constants/theme';
 
 const labels = { owe: 'Money I owe', lent: 'Owed to me' };
@@ -66,8 +67,7 @@ export default function Debts() {
   const [search, find] = useState('');
   const [offset, move] = useState(0);
   const [page, show] = useState(0);
-  const enabled = personalEnabled(db);
-  const { data, failed, refresh } = useAccountRead(useCallback(async () => enabled ? { ...await overview(db), receipt: await pending(db) } : null, [db,enabled]));
+  const { data, failed, refresh } = useAccountRead(useCallback(async () => ({ ...await overview(db), receipt: await pending(db) }), [db]));
   const agreement = data && [...data.owe.list,...data.lent.list].find(a => a.id === id);
   const selected = agreement?.side ?? side;
   const summary = data?.[selected];
@@ -121,17 +121,13 @@ export default function Debts() {
     }
   }
   return <GlassScreen>
-    <ScrollView ref={scroll} contentContainerStyle={ui.page} keyboardShouldPersistTaps="handled">
-      <View style={[ui.row,ui.between]}>
-        <Text accessibilityRole="header" style={[ui.title,ui.flex]}>{id ? 'Agreement' : 'Debts & Receivables'}</Text>
+    <ScrollView {...pageScrollProps} ref={scroll} contentContainerStyle={ui.page} keyboardShouldPersistTaps="handled">
+      <PageHeader leading={<Text accessibilityRole="header" style={ui.title}>{id ? 'Agreement' : 'Debts & Receivables'}</Text>}>
         <GlassChoice label="‹ Back" selected={false} disabled={working} onPress={receipt ? () => router.canGoBack() ? router.back() : router.replace('/explore') : back} />
-      </View>
+      </PageHeader>
       {!!problem && !receipt?.issue && <Text accessibilityRole="alert" style={ui.error}>{problem}</Text>}
       {!!message && <Text accessibilityLiveRegion="polite" style={ui.success}>{message}</Text>}
-      {!enabled ? <GlassCard>
-        <Text style={ui.heading}>Database upgrade required</Text>
-        <Text style={ui.body}>Personal agreements are available in the separate preview. This database remains on version 6.</Text>
-      </GlassCard> : failed ? <GlassCard>
+      {failed ? <GlassCard>
         <Text style={ui.error}>Couldn’t load the personal ledger.</Text>
         <Action label="Retry" onPress={refresh} />
       </GlassCard> : !data || !summary ? <ActivityIndicator accessibilityLabel="Loading agreements" /> :
@@ -191,8 +187,8 @@ export default function Debts() {
           </GlassCard>
           <HistoryPage key={agreement.id+'-'+agreement.version+'-'+offset} agreement={agreement} offset={offset} move={move} edit={open} />
         </> : <>
-          <View style={ui.row}>{(['owe','lent'] as const).map(k => <GlassChoice key={k} style={{ flexGrow:1 }}
-            label={labels[k]} selected={side===k} onPress={() => { switchTo(k); choose('Active'); show(0); find(''); notify(''); }} />)}</View>
+          <GlassGroup style={ui.row}>{(['owe','lent'] as const).map(k => <GlassChoice key={k} style={{ flexGrow:1 }}
+            label={labels[k]} selected={side===k} onPress={() => { switchTo(k); choose('Active'); show(0); find(''); notify(''); }} />)}</GlassGroup>
           <FinancialSummaryCard>
             <Text style={ui.body}>{labels[side]} · Outstanding</Text>
             <Text style={[ui.total,summary.total>99999999 && {fontSize:20}]}>{money(summary.total)}</Text>
@@ -207,8 +203,8 @@ export default function Debts() {
           </GlassCard>}
           <GlassInput accessibilityLabel="Search agreements" value={search} placeholder="Search people or notes"
             onChangeText={value => { find(value); show(0); }} />
-          <View style={ui.row}>{filters.map(f => <GlassChoice key={f} selected={filter===f} label={f}
-            onPress={() => { choose(f); show(0); }} />)}</View>
+          <GlassGroup style={ui.row}>{filters.map(f => <GlassChoice key={f} selected={filter===f} label={f}
+            onPress={() => { choose(f); show(0); }} />)}</GlassGroup>
           {!rows.length && <GlassCard>
             <Text style={ui.heading}>{summary.list.length ? 'No matching agreements' : 'No agreements yet'}</Text>
             <Text style={ui.body}>{summary.list.length ? 'Try another filter or search.' :

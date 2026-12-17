@@ -1,5 +1,7 @@
+import { PageHeader } from '@/components/page-header';
+import { GlassGroup, GlassSegment } from '@/components/glass-motion';
 import { savingsProgress } from '@/components/savings-model';
-import { liquid, type as typography } from '@/constants/theme';
+import { glass, liquid, type as typography } from '@/constants/theme';
 import { Lens, LiquidScene } from '@/components/liquid';
 import { useCallback, useState } from 'react';
 import {
@@ -23,6 +25,7 @@ import {
 import {
   getMonthlyFinanceOverview,
   getDashboardHighlights,
+  getRecentMovements,
   type DashboardHighlights,
   type MonthlyFinanceOverview,
 } from '@/core/financial-analytics';
@@ -37,10 +40,9 @@ function money(paise: number) {
 
 function SectionHeading({ title, action }: { title: string; action?: string }) {
   return (
-    <View style={styles.row}>
-      <Text accessibilityRole="header" style={styles.heading}>{title}</Text>
+    <PageHeader leading={<Text accessibilityRole="header" style={styles.heading}>{title}</Text>}>
       {action && <Text style={styles.caption}>{action}</Text>}
-    </View>
+    </PageHeader>
   );
 }
 
@@ -60,21 +62,18 @@ function Trend({ months }: { months: Month[] }) {
   return (
     <View style={styles.trend}>
       <Lens layer="trend" />
-      <View style={styles.row}>
-        <Text accessibilityRole="header" style={styles.heading}>Monthly trend</Text>
-        <View style={styles.switch}>
-          <Lens layer="track" />
+      <PageHeader leading={<Text accessibilityRole="header" style={styles.heading}>Monthly trend</Text>}>
+        <GlassGroup track style={styles.switch}>
           {(['incomePaise', 'expensesPaise'] as const).map(key => (
-            <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: metric === key }}
+            <GlassSegment key={key} accessibilityRole="button" selected={metric === key}
               onPress={() => setMetric(key)} style={({ pressed }) => [styles.segment, pressed && styles.pressed]}>
-              {metric === key && <Lens layer="segment" />}
               <Text style={[styles.control, styles.segmentLabel, metric !== key && styles.inactive]}>
                 {key === 'incomePaise' ? 'Income' : 'Expenses'}
               </Text>
-            </Pressable>
+            </GlassSegment>
           ))}
-        </View>
-      </View>
+        </GlassGroup>
+      </PageHeader>
       <View style={styles.row}>
         <Text style={styles.value}>{money(months[selected][metric])}</Text>
         <Text style={styles.caption}>
@@ -158,28 +157,7 @@ function Dashboard({ onRetry }: { onRetry: () => void }) {
         const throughDate = formatDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 30));
         const dashboardHighlights = await getDashboardHighlights(database, formatDate(now), throughDate);
 
-        const recentResults = await database.getAllAsync<{
-          id: string;
-          description: string;
-          category_name: string | null;
-          type: 'income' | 'expense';
-          amount_paise: number;
-          occurred_at: string;
-        }>(`
-          SELECT
-            t.id,
-            t.description,
-            c.name AS category_name,
-            t.type,
-            t.amount_paise,
-            t.occurred_at
-          FROM transactions t
-          LEFT JOIN categories c ON c.id = t.category_id
-          INNER JOIN accounts a ON a.id = t.account_id
-          WHERE t.type != 'income' OR a.type != 'credit'
-          ORDER BY t.occurred_at DESC, t.created_at DESC
-          LIMIT 4;
-        `);
+        const recentResults = await getRecentMovements(database);
 
         if (active) {
           setBalance(availableBalancePaise);
@@ -210,7 +188,7 @@ function Dashboard({ onRetry }: { onRetry: () => void }) {
               return {
                 id: item.id,
                 title: item.description,
-                category: item.category_name ?? item.type,
+                category: item.category_name,
                 date,
                 amount: item.type === 'income' ? item.amount_paise : -item.amount_paise,
               };
@@ -266,25 +244,25 @@ function Dashboard({ onRetry }: { onRetry: () => void }) {
     <SafeAreaView style={styles.safeArea}>
       <LiquidScene>
       <ScrollView style={styles.scroll} contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
-        <View style={styles.row}>
+        <PageHeader leading={
           <View style={{ gap: 4 }}>
             <Text style={styles.brand}>FINASTA</Text>
             <Text accessibilityRole="header" style={styles.greeting}>{greeting}</Text>
           </View>
+        }>
           <Pressable accessibilityRole="button" onPress={() => router.push('/analytics')} style={({ pressed }) => [styles.pill, pressed && styles.pressed]}>
             <Lens />
             <Text style={styles.control}>Analytics  ↗</Text>
           </Pressable>
-        </View>
+        </PageHeader>
         <View style={styles.balancePanel}>
           <Lens layer="balance" />
-          <View style={styles.row}>
-            <Text style={styles.heroLabel}>Available balance</Text>
+          <PageHeader leading={<Text style={styles.heroLabel}>Available balance</Text>}>
             <Pressable accessibilityRole="button" onPress={() => router.navigate('/accounts')} style={({ pressed }) => [styles.pill, pressed && styles.pressed]}>
               <Lens layer="segment" />
               <Text style={[styles.control, styles.strong]}>Accounts  ↗</Text>
             </Pressable>
-          </View>
+          </PageHeader>
           <Text numberOfLines={1} adjustsFontSizeToFit style={styles.balance}>{money(balance)}</Text>
           <Text style={styles.heroLabel}>Cash, bank and wallet accounts</Text>
           <View style={[styles.row, styles.divider]}>
@@ -383,12 +361,11 @@ function Dashboard({ onRetry }: { onRetry: () => void }) {
 
         {/* Recent transactions */}
         <View style={styles.section}>
-          <View style={styles.row}>
-            <Text accessibilityRole="header" style={styles.heading}>Recent transactions</Text>
+          <PageHeader leading={<Text accessibilityRole="header" style={styles.heading}>Recent transactions</Text>}>
             <Pressable accessibilityRole="button" style={styles.pill} onPress={() => router.navigate('/transactions')}>
               <Text style={styles.control}>See all  ↗</Text>
             </Pressable>
-          </View>
+          </PageHeader>
 
           <View style={styles.card}>
             <Lens layer="trend" />
@@ -440,7 +417,7 @@ const styles = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center', gap: 16 },
   // Clip the scrolling content above the dock while the scene continues beneath it.
   scroll: { marginBottom: Platform.OS === 'web' ? liquid.dockHeight + liquid.dockInset + 6 : 0 },
-  container: { padding: 16, width: '100%', maxWidth: 800, alignSelf: 'center', gap: 18, paddingBottom: Platform.OS === 'web' ? 18 : 48 },
+  container: { ...glass.content, gap: 18, paddingBottom: Platform.OS === 'web' ? 18 : 48 },
   row: {
     flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center',
     justifyContent: 'space-between', gap: 8,
@@ -448,7 +425,7 @@ const styles = StyleSheet.create({
   brand: { color: liquid.label, fontSize: 11, fontWeight: '700', letterSpacing: 3 },
   greeting: { ...typography.heading, color: ink, fontSize: 24 },
   heading: { color: ink, fontSize: 18, fontWeight: '600', letterSpacing: -0.4 },
-  pill: { minHeight: 46, justifyContent: 'center', paddingHorizontal: 13, borderRadius: 99 },
+  pill: { maxWidth: '100%', minHeight: 48, justifyContent: 'center', paddingHorizontal: 13, borderRadius: 99 },
   control: { fontWeight: '600', color: ink, fontSize: 13 },
   dark: { backgroundColor: liquid.type },
   onDark: { color: liquid.base },

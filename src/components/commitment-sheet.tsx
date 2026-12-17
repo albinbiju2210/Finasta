@@ -1,3 +1,4 @@
+import { GlassGroup } from '@/components/glass-motion';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useState } from 'react';
 import { Text, View } from 'react-native';
@@ -17,9 +18,9 @@ function Choices<T extends string>({ label, options, value, change }: {
 }) {
   return <View style={ui.group}>
     <Text style={ui.name}>{label}</Text>
-    <View style={ui.row}>{(Object.keys(options) as T[]).map(key =>
+    <GlassGroup style={ui.row}>{(Object.keys(options) as T[]).map(key =>
       <GlassChoice key={key} label={options[key]} selected={value === key} onPress={() => change(key)} />)}
-    </View>
+    </GlassGroup>
   </View>;
 }
 
@@ -96,10 +97,10 @@ export function CommitmentSheet({ task, close, saved }: {
       {field('provider', 'Lender or provider (optional)', 'Provider name')}
       {item ? <Text style={ui.meta}>Editing these details keeps the original terms, dates and history intact.</Text> : <>
         <Choices label="Type" options={kinds} value={draft.kind} change={kind => setDraft({ ...draft, kind })} />
-        {draft.kind === 'emi' && <View style={ui.row}>
+        {draft.kind === 'emi' && <GlassGroup style={ui.row}>
           <GlassChoice label="Reminder only" selected={!draft.tracked} onPress={() => setDraft({ ...draft, tracked: false })} />
           <GlassChoice label="Track loan" selected={draft.tracked} onPress={() => setDraft({ ...draft, tracked: true })} />
-        </View>}
+        </GlassGroup>}
         {field('amount', draft.kind === 'emi' ? 'EMI amount (₹)' : 'Amount (₹)', '0.00', true)}
         {draft.kind === 'emi' && draft.tracked && <>
           {field('principal', 'Original principal (₹)', '0.00', true)}

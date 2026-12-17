@@ -1,3 +1,4 @@
+import { GlassIndicator, GlassMotion, useGlassSlot } from './glass-motion';
 import { Lens } from './liquid';
 import { liquid } from '@/constants/theme';
 import { TabList, Tabs, TabSlot, TabTrigger, type TabTriggerSlotProps } from 'expo-router/ui';
@@ -8,30 +9,34 @@ import { primaryTabs } from './navigation-items';
 
 export default function AppTabs() {
   return (
-    <Tabs>
-      <TabSlot style={styles.content} />
-      <TabList style={styles.dock}>
-        <Lens layer="dock" />
-        {primaryTabs.map(tab => (
-          <TabTrigger key={tab.name} name={tab.name} href={tab.href} asChild>
-            <TabButton item={tab} />
-          </TabTrigger>
-        ))}
-      </TabList>
-    </Tabs>
+    <GlassMotion dock>
+      <Tabs>
+        <TabSlot style={styles.content} />
+        <TabList style={styles.dock}>
+          <Lens layer="dock" />
+          <GlassIndicator layer="tab" />
+          {primaryTabs.map(tab => (
+            <TabTrigger key={tab.name} name={tab.name} href={tab.href} asChild>
+              <TabButton item={tab} />
+            </TabTrigger>
+          ))}
+        </TabList>
+      </Tabs>
+    </GlassMotion>
   );
 }
 
 type ButtonProps = TabTriggerSlotProps & { item: typeof primaryTabs[number] };
 
 function TabButton({ item, isFocused, ref: _tabRef, ...props }: ButtonProps) {
+  const onLayout = useGlassSlot(!!isFocused, true);
   return (
     <Pressable
       {...props}
+      onLayout={onLayout}
       accessibilityLabel={item.label}
       aria-current={isFocused ? 'page' : undefined}
       style={({ pressed }) => [styles.button, pressed && styles.pressed]}>
-      <Lens layer="tab" />
       <View style={styles.icon}>
         <SymbolView name={{ web: item.icon }} size={21} tintColor={isFocused ? liquid.type : liquid.label} />
       </View>

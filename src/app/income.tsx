@@ -1,3 +1,5 @@
+import { PageHeader, pageScrollProps } from '@/components/page-header';
+import { GlassGroup } from '@/components/glass-motion';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, ScrollView, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -37,16 +39,15 @@ export default function IncomePlansScreen() {
   const [view, choose] = useState<typeof views[number]>('Plans');
   const month = typeof selection === 'number' ? selection : 0;
   return <GlassScreen>
-    <ScrollView contentContainerStyle={ui.page}>
-      <View style={[ui.row, ui.between]}>
-        <Text accessibilityRole="header" style={ui.title}>Income plans</Text>
+    <ScrollView {...pageScrollProps} contentContainerStyle={ui.page}>
+      <PageHeader leading={<Text accessibilityRole="header" style={ui.title}>Income plans</Text>}>
         <GlassChoice label="‹ Back" selected={false} onPress={() => router.canGoBack() ? router.back() : router.replace('/')} />
-      </View>
-      <View style={ui.row}>
+      </PageHeader>
+      <GlassGroup style={ui.row}>
         <GlassChoice label="This month" selected={selection === 0} onPress={() => select(0)} />
         <GlassChoice label="Month to date" selected={selection === 'to date'} onPress={() => select('to date')} />
         <GlassChoice label="Last 12 months" selected={selection === 'history'} onPress={() => select('history')} />
-      </View>
+      </GlassGroup>
       {!!notice && <Text accessibilityLiveRegion="polite" style={ui.success}>{notice}</Text>}
       <Dashboard key={selection + '-' + revision} selection={selection}
         move={delta => select(month + delta)} view={view} choose={choose}
@@ -92,12 +93,12 @@ function Dashboard({ selection, move, view, choose, saved }: {
       <Text style={ui.meta}>Estimates never change balances. Recorded income includes unclassified entries and excludes credit accounts. Receipts aren’t linked to plans.</Text>
       <Action label="+ Add plan" onPress={() => open({ action: 'New plan' })} />
     </FinancialSummaryCard>
-    <View style={ui.row}>{views.map(key => <GlassChoice key={key} label={key} selected={key === view} onPress={() => choose(key)} />)}</View>
+    <GlassGroup style={ui.row}>{views.map(key => <GlassChoice key={key} label={key} selected={key === view} onPress={() => choose(key)} />)}</GlassGroup>
     {view === 'Plans' && <>
       <Text style={ui.heading}>Income sources</Text>
-      <View style={ui.row}>{groups.map(key => <GlassChoice key={key}
+      <GlassGroup style={ui.row}>{groups.map(key => <GlassChoice key={key}
         label={key + ' · ' + (key === 'All' ? rows.length : rows.filter(r => r.state === key).length)}
-        selected={group === key} onPress={() => filter(key)} />)}</View>
+        selected={group === key} onPress={() => filter(key)} />)}</GlassGroup>
       <Text style={ui.meta}>Status today · Completed means the schedule ended, regardless of payment.</Text>
       <Pages key={group} items={rows.filter(r => group === 'All' || group === r.state)}
         empty={rows.length ? 'No plans in this group.' : 'No income plans yet. Add a source to start forecasting.'}
@@ -142,9 +143,10 @@ function Dashboard({ selection, move, view, choose, saved }: {
       </GlassCard>
     </>}
     {view === 'Targets' && <GlassCard>
-      <Text style={ui.heading}>Targets active today</Text>
+      <PageHeader leading={<Text style={ui.heading}>Targets active today</Text>}>
+        <Action label="+ Add target" onPress={() => open({ action: 'New target' })} />
+      </PageHeader>
       <Text style={ui.meta}>Each target uses recorded income within its own dates, independent of the filter.</Text>
-      <Action label="+ Add target" onPress={() => open({ action: 'New target' })} />
       {!targets ? <Action label="Targets unavailable · Retry" light onPress={refresh} /> : <Pages items={targets} empty="No targets apply today." render={t => <View key={t.id} style={ui.group}>
         <Metric label={t.name} amount={t.targetAmountPaise} />
         <Text style={ui.meta}>{t.periodType} · {t.startDate} – {t.endDate}</Text>

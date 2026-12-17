@@ -2,7 +2,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {DatabaseSync}=require('node:sqlite');
 const {adapter,fixture,setup,now,date,open,pay}=require('../scripts/ledger-fixture.cjs');
-const {diagnose,migratePersonal}=require('../src/core/database/personal.ts');
+const {diagnose}=require('../src/core/database/personal.ts');
 const {post,overview,history,totals,prepareCommand}=require('../src/core/personal.ts');
 const {reserve,pending,resume,acknowledge}=require('../src/core/pending.ts');
 const {transaction}=require('../src/core/database/ownership.ts');
@@ -93,15 +93,15 @@ test('pending receipt survives reopen before and after commit and allows intenti
  const db=await setup(t);
  assert.equal(await pending(db),null);
  await reserve(db,open());
- await init(db,{personal:true});
+ await init(db);
  assert.equal((await pending(db)).committed,null);
  await db.execAsync("CREATE TRIGGER interrupted BEFORE INSERT ON transactions BEGIN SELECT RAISE(ABORT,'interrupted'); END");
  await assert.rejects(resume(db,'A'),/interrupted/);
  assert.equal(await count(db,'transactions'),0);
  await db.execAsync('DROP TRIGGER interrupted');
- await init(db,{personal:true});
+ await init(db);
  await resume(db,'A');
- await init(db,{personal:true});
+ await init(db);
  const receipt=await pending(db);
  assert.deepEqual([receipt.id,receipt.committed,receipt.operation],['A','A','A:post']);
  await assert.rejects(acknowledge(db,'A',false),/Confirmation changed/);
@@ -122,7 +122,7 @@ test('pending receipt survives reopen before and after commit and allows intenti
 test('schema-aware reports reject wrapped, initializing, damaged and failed handles',async t=>{
  const db=await fixture(t);
  assert.equal((await monthly(db,date,date)).netPaise,0);
- const initPromise=init(db,{personal:true});
+ const initPromise=init(db);
  await assert.rejects(monthly(db,date,date),/initialization/);
  await initPromise;
  await post(db,open());
@@ -134,7 +134,7 @@ test('schema-aware reports reject wrapped, initializing, damaged and failed hand
  }
  await db.execAsync('DROP VIEW personal_report_entries');
  await assert.rejects(monthly(db,date,date),/missing classification view/);
- await assert.rejects(init(db,{personal:true}),/Missing personal_report_entries/);
+ await assert.rejects(init(db),/Missing personal_report_entries/);
  await assert.rejects(loadActivity(db),/initialization/);
 });
 
@@ -162,7 +162,7 @@ test('v6 preflight fails before DDL for unknown marker or damaged schema',async 
    ['DROP INDEX idx_transactions_date',/v6 definition: idx_transactions_date/]]){
    const db=await fixture(t);
    await db.execAsync(sql);
-   await assert.rejects(migratePersonal(db),reason);
+   await assert.rejects(init(db),reason);
    assert.equal(await count(db,'schema_migrations'),6);
    assert.equal(await db.getFirstAsync("SELECT name FROM sqlite_master WHERE name GLOB 'personal_*'"),null);
  }
@@ -229,7 +229,7 @@ test('independent connections serialize competing settlements and retain receipt
    const con=new DatabaseSync(file);
    connections.add(con);
    const db=adapter(con);
-   await init(db,{personal:true});
+   await init(db);
    return db;
  }
  const db=await connect();
@@ -280,6 +280,8 @@ test('populated legacy v6 upgrade preserves all stored records and financial out
   const {createSavingsGoal,recordSavingsContribution}=require('../src/core/savings-goals.ts');
   const {allocateUnappliedPayment}=require('../src/core/commitment-payment-allocations.ts');
   const start='2020-01-01',due='2020-01-31';
+  await createIncomePlan(db,{name:'Salary',incomeType:'salary',expectedAmountPaise:9000,frequency:'monthly',startDate:start});
+  await db.execAsync("INSERT INTO app_settings(key,value_json) VALUES('sample','true'); INSERT INTO financial_preferences DEFAULT VALUES;");
   const b=await createBudget(db,{name:'Test',periodType:'monthly',startDate:start,totalLimitPaise:100000,isRecurring:true,rolloverMode:'surplus'});
   const id=await createCommitment(db,{name:'Vehicle',provider:'Demo',notes:'Sample',kind:'emi',frequency:'monthly',start,due,end:'',tracked:true,amount:'510',principal:'1000',months:'2',rate:'12',method:'flat'});
   const result=await reviewPayment(await details(db,id),{amount:'525',date:due,accountId:'a',categoryId:'cat_food',override:'',notes:'Test'}).save(db);
@@ -296,13 +298,17 @@ test('populated legacy v6 upgrade preserves all stored records and financial out
    const data=await loadActivity(db);const periods=await listBudgetPeriods(db,b)
    return {rows,balances:await getAccountBalances(db),history:(await getAccountTransactionHistory(db,'a')).map(x=>[x.id,x.amount_paise,x.type]),finance:await monthly(db,start,due),income:await getIncomeReport(db,start,due),budget:await getBudgetPeriodSummary(db,periods.at(-1).id),totals:activityView(data.entries,all,'').totals,details:await details(db,id),csv:csv(report,true),summary:csv(report,false)}
   }
-  const pre=await capture();await init(db,{personal:true});const after=await capture();
+  const pre=await capture();await init(db);const after=await capture();
 
   assert.equal(pre.rows.commitment_payment_allocations.length,1);
   assert.equal(pre.rows.budget_periods.length,2);
   assert.equal(pre.rows.account_transfers.length,1);
   assert.equal(pre.rows.savings_contributions.length,1);
+  assert.equal(pre.rows.income_plans.length,1);
+  assert.equal(pre.rows.app_settings.length,1);
+  assert.equal(pre.rows.financial_preferences.length,1);
   assert.deepEqual(after,pre);
+  assert.equal(await count(db,'personal_operations'),0);
   await post(db,open());
   for (const table of ['commitment_payments','savings_contributions']){
     await assert.rejects(db.execAsync("UPDATE "+table+" SET transaction_id='personal:A:post'"),/Personal movement already linked/);
@@ -322,10 +328,10 @@ test('large history pages do not overlap or omit same-day payments',async t=>{
  assert.equal((await totals(db)).owe,499001);
 });
 
-test('non-preview Expo paths fail before touching SQLite',async ()=>{
- const fake={databasePath:'blocked-production-example.sqlite'};
- await assert.rejects(init(fake,{personal:true}),/verified backup and restore/);
- await assert.rejects(migratePersonal(fake),/verified backup and restore/);
+test('unexpected Expo paths fail before touching SQLite',async ()=>{
+ for (const databasePath of ['blocked-production-example.sqlite','/test/finasta-debt-v7-hardened-preview.db']) {
+   await assert.rejects(init({databasePath}),/Unexpected FINASTA database path/);
+ }
 });
 
 test('interruption between ledger DDL and triggers rolls back on retry',async t=>{
@@ -335,11 +341,11 @@ test('interruption between ledger DDL and triggers rolls back on retry',async t=
    if(sql.includes('CREATE TRIGGER personal_reserved_id'))throw Error('mid-DDL interruption');
    return exec(sql);
  };
- await assert.rejects(migratePersonal(db),/mid-DDL interruption/);
+ await assert.rejects(init(db),/mid-DDL interruption/);
  assert.equal(await count(db,'schema_migrations'),6);
  assert.equal(await db.getFirstAsync("SELECT name FROM sqlite_master WHERE name GLOB 'personal_*'"),null);
  db.execAsync=exec;
- await migratePersonal(db);
+ await init(db);
  assert.equal((await diagnose(db)).ok,true);
 });
 
@@ -351,7 +357,7 @@ test('reopened rejected draft explains historical shortfall without reposting',a
  await reserve(db,{...pay('X',3,500000),date:'2020-01-16'});
  const before=await snapshot(db);
  await assert.rejects(resume(db,'X'),/historical principal negative/);
- await init(db,{personal:true});
+ await init(db);
  assert.match((await pending(db)).issue,/exceeds the principal/);
  await acknowledge(db,'X',false);
  assert.deepEqual(await snapshot(db),before);
@@ -368,4 +374,21 @@ test('closed budget that already covers the posting date stays frozen',async t=>
  const [next,closed]=await listBudgetPeriods(db,id);
  assert.equal((await getBudgetPeriodSummary(db,closed.id)).overallSpentPaise,0);
  assert.equal((await getBudgetPeriodSummary(db,next.id)).overallSpentPaise,200);
+});
+
+test('fresh personal initialization rolls back incomplete baseline and retries with a new handle', async t => {
+  const con = new DatabaseSync(':memory:');
+  t.after(() => con.close());
+  const db = adapter(con);
+  const exec = db.execAsync;
+  db.execAsync = async sql => {
+    await exec(sql);
+    if (sql.includes('CREATE TABLE IF NOT EXISTS accounts')) throw Error('startup interrupted');
+  };
+  await assert.rejects(init(db), /startup interrupted/);
+  assert.equal(con.prepare("SELECT count(*) n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n, 0);
+  const reopened = adapter(con);
+  await init(reopened);
+  assert.equal(await count(reopened, 'schema_migrations'), 7);
+  assert.deepEqual(await diagnose(reopened), {ok:true});
 });
