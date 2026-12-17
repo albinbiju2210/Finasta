@@ -94,8 +94,9 @@ export default function CommitmentDetailsScreen() {
           <Text style={ui.body}>Next due · {item.next_due_date || 'Not scheduled'}</Text>
           <Progress item={item} />
           <Pair label="Total paid" value={money(item.paid)} />
+          {!loan && item.commitment_type === 'emi' && <Pair label="Outstanding principal" value="Unknown" />}
           {loan && <Pair label="Outstanding principal" value={money(loan.outstandingPrincipalPaise)} />}
-          {item.active && data.next && <Action label="Record payment"
+          {item.active && !data.conflict && data.next && <Action label="Record payment"
             onPress={() => router.push({ pathname: '/commitments/[id]/payment', params: { id, from: 'details' } })} />}
         </FinancialSummaryCard>
         {loan && <GlassCard>
@@ -105,8 +106,8 @@ export default function CommitmentDetailsScreen() {
           <Pair label="Term" value={loan.tenureMonths + ' months'} />
           <Pair label="Total scheduled" value={money(data.scheduled)} />
           <Pair label="Scheduled interest" value={money(data.scheduledInterest)} />
-          {item.completed && loan.outstandingPrincipalPaise > 0 && <Text style={ui.error}>
-            Installments are complete. A residual principal balance remains on record.
+          {data.conflict && <Text style={ui.error}>
+            Recorded payments and the repayment schedule need review. Check the outstanding balance before paying.
           </Text>}
         </GlassCard>}
         <History data={data} />
@@ -119,7 +120,7 @@ export default function CommitmentDetailsScreen() {
           {item.remaining_installments !== null && <Pair label="Remaining installments" value={String(item.remaining_installments)} />}
           {!!item.description && <Text style={ui.body}>{item.description}</Text>}
           {!loan && <Text style={ui.meta}>Reminder only. Payment recording requires a tracked EMI loan.</Text>}
-          {!item.completed && <Action light label={item.active ? 'Archive' : 'Restore'}
+          {!item.needsReview && !item.completed && <Action light label={item.active ? 'Archive' : 'Restore'}
             onPress={() => setTask({ kind: 'archive', item })} />}
         </GlassCard>
       </>}

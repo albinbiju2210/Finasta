@@ -24,8 +24,6 @@ require.extensions['.ts'] = (module, filename) => {
 
 const { updateBudgetAllocation } = require('../src/core/budget-allocations.ts');
 
-const sqliteTest = DatabaseSync ? test : test.skip;
-
 function createFixture() {
   const connection = new DatabaseSync(':memory:');
   connection.exec(`

@@ -1,10 +1,12 @@
-import { statement } from '../core/database/ownership';
+import { verifyPostedBalances } from '../core/account-balances';
+import { requireOpenSpending } from '../core/closed-spending';
+import { transaction } from '../core/database/ownership';
 import { reportSource, movementFields, movementJoin } from '../core/report-source';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { getActiveAccounts } from '../core/account-management';
 import { EXPENSE_AMOUNT_SQL } from '../core/financial-analytics';
 import { parseRupeesToPaise } from '../core/money';
-import { updateTransaction } from '../core/transaction-service';
+import { createTransaction, updateTransaction } from '../core/transaction-service';
 
 export type Kind = 'income' | 'expense';
 export type Category = { id: string; name: string; type: Kind };
@@ -88,6 +90,7 @@ export function activityView(entries: Entry[], filters: Filters, search: string)
     if (row.payment_count > 1 || !Number.isSafeInteger(row.reported_paise) || (!row.personal_label && row.reported_paise < 0)) invalid = true;
     if (kind === 'income') income += row.reported_paise;
     else expenses += row.reported_paise;
+    if (!Number.isSafeInteger(income) || !Number.isSafeInteger(expenses)) invalid = true;
   }
   const totals = invalid || !Number.isSafeInteger(income) || !Number.isSafeInteger(expenses) || !Number.isSafeInteger(income - expenses)
     ? null : { income, expenses, net: income - expenses };
@@ -104,8 +107,7 @@ export function parseAmount(value: string) {
   if (!/^\d+(?:\.\d{1,2})?$/.test(input)) return null;
   const paise = parseRupeesToPaise(input);
   if (paise === null || paise <= 0) return null;
-  const [whole, fraction = ''] = input.split('.');
-  return amountInput(paise) === Number(whole) + '.' + fraction.padEnd(2, '0') ? paise : null;
+  return paise;
 }
 
 type Draft = { type: Kind; amount: string; account: string; category: string; date: string; description: string };
@@ -134,17 +136,16 @@ export function validate(draft: Draft, data: Activity, entry?: Entry) {
 export async function saveEntry(db: SQLiteDatabase, input: Exclude<ReturnType<typeof validate>, string>, entry?: Entry) {
   if (entry?.personal_label) throw new Error('Use a personal correction.');
   if (entry) return updateTransaction(db, { transactionId: entry.id, ...input });
-  await statement(db,
-    `INSERT INTO transactions (id, account_id, category_id, type, amount_paise, description, occurred_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    `txn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    input.accountId, input.categoryId, input.type, input.amountPaise, input.description, input.occurredAt
-  );
+  return createTransaction(db, input);
 }
 
 export async function removeEntry(db: SQLiteDatabase, entry: Entry) {
   if (entry.personal_label) throw new Error('Use a personal reversal.');
   if (entry.payment_count) throw new Error('Linked payment cannot be deleted.');
-  const result = await statement(db, 'DELETE FROM transactions WHERE id = ?', entry.id);
-  if (result.changes !== 1) throw new Error('Transaction no longer exists.');
+  await transaction(db, async tx => {
+    await requireOpenSpending(tx, undefined, entry.id);
+    const result = await tx.runAsync('DELETE FROM transactions WHERE id = ?', entry.id);
+    if (result.changes !== 1) throw new Error('Transaction no longer exists.');
+    await verifyPostedBalances(tx);
+  });
 }

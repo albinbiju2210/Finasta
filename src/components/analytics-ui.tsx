@@ -106,7 +106,7 @@ export function Overview({ report, data }: { report: Report; data: Snapshot }) {
       <Text style={ui.meta}>Independent of the range above</Text>
       <Row label="Available balance" value={money(data.balance)} />
       <Row label="Active goals" value={savings ? money(savings.saved) + ' · ' + savings.percent + '%' : 'Unavailable'} />
-      <Row label="Outstanding principal" value={money(commitments.analytics.outstandingPrincipalPaise)} />
+      <Row label="Outstanding principal" value={commitments.analytics.outstandingPrincipalPaise === null ? 'Unknown · incomplete EMI data' : money(commitments.analytics.outstandingPrincipalPaise)} />
       {data.personal && <>
         <Row label="I owe · personal" value={money(data.personal.owe)} />
         <Row label="Owed to me" value={money(data.personal.lent)} />
@@ -276,7 +276,7 @@ export function Commitments({ data }: { data: Snapshot }) {
   return <>
     <FinancialSummaryCard>
       <Text style={ui.body}>Outstanding loan principal</Text>
-      <Text style={ui.heading}>{money(d.analytics.outstandingPrincipalPaise)}</Text>
+      <Text style={ui.heading}>{d.analytics.outstandingPrincipalPaise === null ? 'Unknown · incomplete EMI data' : money(d.analytics.outstandingPrincipalPaise)}</Text>
       <Row label="Principal paid" value={money(data.principal)} />
       <Row label="Interest paid" value={money(d.analytics.interestPaidPaise)} />
       <Row label="EMI repayments" value={money(data.repayments)} />

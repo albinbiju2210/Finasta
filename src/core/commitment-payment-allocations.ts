@@ -1,6 +1,8 @@
+import { requireOpenAllocation } from './closed-spending';
+import { advanceDueDate } from './emi-dates';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import { generateLoanSchedule } from './loan-schedule';
+import { allocationsMatch, checkLoanCompletion, generateLoanSchedule, reviewBalance } from './loan-schedule';
 import type { InterestMethod } from './loan-calculations';
 
 type LoanConfiguration = {
@@ -20,6 +22,8 @@ type PaymentRow = {
   configuration_json: string;
   commitment_type: string;
   is_active: number;
+  frequency: string;
+  next_due_date: string | null;
 };
 
 type ExistingAllocation = {
@@ -86,7 +90,7 @@ export async function allocateUnappliedPayment(
            cp.unapplied_paise,
            fc.configuration_json,
            fc.commitment_type,
-           fc.is_active
+           fc.is_active, fc.frequency, fc.next_due_date
          FROM commitment_payments cp
          INNER JOIN financial_commitments fc
            ON fc.id = cp.commitment_id
@@ -200,6 +204,10 @@ export async function allocateUnappliedPayment(
         payment.commitment_id
       );
 
+    if (!allocationsMatch(schedule, [...existingPayments, ...existingAllocations], loan.outstandingPrincipalPaise)) {
+      throw new Error(reviewBalance);
+    }
+
     const paidByInstallment = new Map<
       number,
       { interestPaidPaise: number; principalPaidPaise: number }
@@ -293,6 +301,7 @@ export async function allocateUnappliedPayment(
       );
     }
 
+    if (interestPaidPaise > 0) await requireOpenAllocation(database, payment.id);
     const allocationId = createId();
 
     await database.runAsync(
@@ -370,11 +379,16 @@ export async function allocateUnappliedPayment(
     const outstandingPrincipalPaise =
       loan.outstandingPrincipalPaise - principalPaidPaise;
 
-    if (
-      !Number.isSafeInteger(outstandingPrincipalPaise) ||
-      outstandingPrincipalPaise < 0
-    ) {
-      throw new Error('Allocation would create an invalid loan balance.');
+    checkLoanCompletion(outstandingPrincipalPaise, remainingInstallments);
+
+    // A partial allocation never advances the reminder. Never guess a custom date.
+    let nextDue = payment.next_due_date;
+    if (remainingInstallments === 0) nextDue = null;
+    else if (input.amountPaise === interestRemaining + principalRemaining && nextDue) {
+      if (payment.frequency === 'custom') {
+        throw new Error('A custom schedule needs an explicit next due date to complete this installment.');
+      }
+      nextDue = advanceDueDate(nextDue, payment.frequency);
     }
 
     const updatedConfiguration: LoanConfiguration = {
@@ -390,11 +404,13 @@ export async function allocateUnappliedPayment(
        SET configuration_json = ?,
            remaining_installments = ?,
            is_active = ?,
+           next_due_date = ?,
            updated_at = CURRENT_TIMESTAMP
        WHERE id = ?`,
       JSON.stringify(updatedConfiguration),
       remainingInstallments,
       remainingInstallments > 0 ? 1 : 0,
+      nextDue,
       payment.commitment_id
     );
 

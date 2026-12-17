@@ -106,7 +106,7 @@ test('abrupt process exit after marker insert recovers v6, retries, posts once a
       return result;
     };
     require('./src/core/database/index.ts').initializeDatabase(db).catch(e => { console.error(e); process.exit(1); });
-  `, file], {cwd:path.resolve(__dirname,'..'), encoding:'utf8', timeout:15000});
+  `, file], {cwd:path.dirname(require.resolve('../package.json')), encoding:'utf8', timeout:15000});
   assert.equal(child.status, 77, child.stderr);
   con = new DatabaseSync(file);
   let db = adapter(con);

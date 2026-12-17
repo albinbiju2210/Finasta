@@ -49,13 +49,13 @@ function Card({ item, manage }: { item: Commitment; manage: (task: Task) => void
         <Progress item={item} />
       </>}
       {item.payments > 0 && <Pair label="Paid to date" value={money(item.paid)} />}
-      <Text style={ui.meta}>{item.completed ? 'Schedule completed' : 'Next due · ' + (item.next_due_date || 'Not scheduled')}</Text>
+      <Text style={ui.meta}>{item.needsReview ? 'Review outstanding principal' : item.completed ? 'Schedule completed' : 'Next due · ' + (item.next_due_date || 'Not scheduled')}</Text>
     </Pressable>
     <View style={[ui.row, ui.between]}>
       <Action light label="Details" onPress={() => open(item)} />
       {item.loan && item.active && <Action label="Record payment" onPress={() =>
         router.push({ pathname: '/commitments/[id]/payment', params: { id: item.id } })} />}
-      {!item.completed && <Action light label={item.active ? 'Archive' : 'Restore'}
+      {!item.needsReview && !item.completed && <Action light label={item.active ? 'Archive' : 'Restore'}
         onPress={() => manage({ kind: 'archive', item })} />}
     </View>
   </GlassCard>;
@@ -85,7 +85,7 @@ export default function CommitmentsScreen() {
             <Text style={[ui.meta, data.overdue.length > 0 && s.late]}>{data.overdue.length} overdue</Text>
           </View>
           <View style={[ui.group, s.line]}>
-            <Pair label="Outstanding principal" value={money(data.analytics.outstandingPrincipalPaise)} />
+            <Pair label="Outstanding principal" value={data.analytics.outstandingPrincipalPaise === null ? 'Unknown · incomplete EMI data' : money(data.analytics.outstandingPrincipalPaise)} />
             <Pair label="Total payments" value={money(data.totalPaid)} />
             <Text style={ui.meta}>Principal and payments include archived commitments.</Text>
           </View>
@@ -94,6 +94,8 @@ export default function CommitmentsScreen() {
           <Text style={ui.heading}>No commitments yet</Text>
           <Text style={ui.body}>Add a bill reminder or track an EMI loan.</Text>
         </GlassCard> : <>
+          {data.rows.filter(item => item.needsReview).map(item =>
+            <Card key={item.id} item={item} manage={setTask} />)}
           <Deadlines title="Overdue" rows={data.overdue} />
           <Deadlines title="Next 30 days" rows={data.upcoming} />
           <GlassGroup style={s.filters}>{groups.map(label => <GlassChoice key={label} label={label} selected={label === group}

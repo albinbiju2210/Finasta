@@ -33,13 +33,16 @@ The automated tests use Node's built-in test runner. SQLite-backed tests use an 
 
 - Home dashboard
 - Accounts and transaction entry/history
+- Account transfers and transfer correction history
 - Budgets and category allocations
 - Financial commitments and loan schedules/payments
 - Savings goals and tracking-only contributions
-- Expected income source plans
+- Income plans, targets, and actual-versus-expected reporting
+- Analytics and spending insights
+- Debts and receivables with payment and correction history
 - Database Test development screen
 
-Actual income targets/reporting, transfers, complete account lifecycle management, and analytics are not yet implemented as end-to-end user workflows. See [FINASTA Architecture and Status](FINASTA_ARCHITECTURE.md) for the current module map, database notes, accounting behavior, test coverage, and remaining work.
+These modules have local, offline-first workflows. Some accounting classifications, loan reconciliation, Android acceptance, and production migration checks remain incomplete. See [FINASTA Architecture and Status](FINASTA_ARCHITECTURE.md) for implementation details, known limitations, test coverage, and release risks.
 
 ## Data safety
 

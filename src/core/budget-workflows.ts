@@ -149,7 +149,7 @@ export function getBudgetRollover(
       !Number.isSafeInteger(rolloverInPaise) || !Number.isSafeInteger(spentPaise) || spentPaise < 0) {
     throw new Error('Budget amounts must be valid safe integer paise.');
   }
-  const remainder = limitPaise + rolloverInPaise - spentPaise;
+  const remainder = signedTotal(signedTotal(limitPaise, rolloverInPaise), -spentPaise);
   if (!Number.isSafeInteger(remainder)) throw new Error('Budget remainder exceeds the supported amount.');
   switch (mode) {
     case 'none': return 0;
@@ -167,7 +167,7 @@ export function calculateBudgetRemaining(
   if (!Number.isSafeInteger(limitPaise) || limitPaise < 0 || !Number.isSafeInteger(rolloverInPaise) || !Number.isSafeInteger(spentPaise) || spentPaise < 0) {
     throw new Error('Budget amounts must be safe integer paise.');
   }
-  const remaining = limitPaise + rolloverInPaise - spentPaise;
+  const remaining = signedTotal(signedTotal(limitPaise, rolloverInPaise), -spentPaise);
   if (!Number.isSafeInteger(remaining)) throw new Error('Budget remainder exceeds the supported amount.');
   return remaining;
 }

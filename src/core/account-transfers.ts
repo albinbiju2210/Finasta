@@ -1,3 +1,4 @@
+import { verifyPostedBalances } from './account-balances';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 export type AccountTransferInput = {
@@ -93,6 +94,7 @@ export async function createAccountTransfer(
       input.description,
       input.notes ?? null
     );
+    await verifyPostedBalances(database);
   });
   return id;
 }
@@ -131,6 +133,7 @@ export async function replaceAccountTransfer(
       input.notes ?? null,
       transferId
     );
+    await verifyPostedBalances(database);
   });
   return replacementId;
 }
@@ -147,6 +150,7 @@ export async function voidAccountTransfer(
       transferId
     );
     if (result.changes !== 1) throw new Error('This transfer is no longer active.');
+    await verifyPostedBalances(database);
   });
 }
 

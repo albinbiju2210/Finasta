@@ -17,9 +17,9 @@ require.extensions['.ts'] = (module, filename) => {
 
 const { parseRupeesToPaise } = require('../src/core/money.ts');
 
-test('converts rupees to integer paise using existing rounding behavior', () => {
+test('converts rupees to integer paise without rounding extra decimals', () => {
   assert.equal(parseRupeesToPaise('12.34'), 1234);
-  assert.equal(parseRupeesToPaise('1.005'), 100);
+  assert.equal(parseRupeesToPaise('1.005'), null);
   assert.equal(parseRupeesToPaise('0'), 0);
 });
 

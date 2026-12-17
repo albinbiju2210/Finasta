@@ -1,4 +1,4 @@
-import { Action } from '@/components/account-ui';
+import { Action, money as formatRupees } from '@/components/account-ui';
 import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { Lens } from '@/components/liquid';
 import { GlassScreen } from '@/components/glass';
@@ -12,7 +12,7 @@ import { getAccountTransfer, type AccountTransfer } from '@/core/account-transfe
 const LINK = c.accent;
 const NAVY = c.text;
 const MUTED = c.textSecondary;
-const formatRupees = (paise: number) => `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 
 function statusLabel(transfer: AccountTransfer): string {
   if (transfer.status === 'posted') return transfer.supersedes_transfer_id ? 'Posted correction' : 'Posted';

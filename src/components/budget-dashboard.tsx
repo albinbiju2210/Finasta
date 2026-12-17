@@ -147,6 +147,7 @@ function PeriodView({ plan, periodId, editable, open }: { plan: Plan; periodId: 
       <Meter stats={stats} hero />
       <View style={[ui.row, ui.between]}>
         <Text style={[ui.body, ui.white]}>{spent < 0 ? 'Net adjustment' : 'Spent'} · {money(spent)}</Text>
+            {summary.period.status === 'closed' && <Text style={[ui.body,ui.white]}>Spending is locked. You cannot add, edit or delete expenses in this period. Late personal interest follows its posting period.</Text>}
             {!!summary.lateInterestPaise && <Text style={[ui.body,ui.white]}>Late interest {money(summary.lateInterestPaise)} excluded from this closed period. It uses the posting day where covered.</Text>}
             {!!summary.appliedInterestPaise && <Text style={[ui.body,ui.white]}>Includes late interest {money(summary.appliedInterestPaise)} from an earlier period.</Text>}
         <Text style={[ui.body, ui.white]}>{stats.percent} used</Text>

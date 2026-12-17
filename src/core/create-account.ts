@@ -1,4 +1,6 @@
-import { statement } from './database/ownership';
+import { verifyPostedBalances } from './account-balances';
+import { personalEnabled } from './report-source';
+import { transaction, statement } from './database/ownership';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import type { AccountBalance } from './account-balances';
 
@@ -12,9 +14,14 @@ export async function createAccount(
   if (!name.trim() || !Number.isSafeInteger(openingPaise) || openingPaise < 0) {
     throw new Error('Invalid account name or opening amount.');
   }
-  await statement(db,
+  const insert = (tx:SQLiteDatabase) => statement(tx,
     'INSERT INTO accounts (id, name, type, opening_balance_paise) VALUES (?, ?, ?, ?)',
     `account_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     name.trim(), type, openingPaise
   );
+  if (!personalEnabled(db)) { await insert(db); return; }
+  await transaction(db, async tx => {
+    await insert(tx);
+    await verifyPostedBalances(tx);
+  });
 }

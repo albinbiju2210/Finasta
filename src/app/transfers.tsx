@@ -1,13 +1,17 @@
+import { useSubmission } from '@/components/submission';
 import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { Lens } from '@/components/liquid';
 import { palette as c, glass, type as typography } from '@/constants/theme';
 import { GlassScreen, GlassInput, GlassChoice } from '@/components/glass';
-import { Action } from '@/components/account-ui';
+import { Action, money as formatRupees } from '@/components/account-ui';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
+  Platform,
+  TextInput,
   Modal,
   Pressable,
   ScrollView,
@@ -17,13 +21,15 @@ import {
 } from 'react-native';
 import { getActiveAccounts, type ActiveAccountOption } from '@/core/account-management';
 import {
-  createAccountTransfer,
   getAccountTransfers,
   replaceAccountTransfer,
   voidAccountTransfer,
   type AccountTransfer,
 } from '@/core/account-transfers';
+import { amountInput } from '@/components/transaction-model';
 import { parseRupeesToPaise } from '@/core/money';
+
+import { keyboardVisibility } from '@/components/keyboard-visibility';
 
 const LINK = c.accent;
 const NAVY = c.text;
@@ -32,12 +38,38 @@ const today = () => {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 };
-const formatRupees = (paise: number) => `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 
 export default function TransfersScreen() {
   const { from } = useLocalSearchParams<{ from?: string }>();
   const database = useSQLiteContext();
   const savingRef = useRef(false);
+  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const offset = useRef(0);
+  const [overlap, setOverlap] = useState(0);
+  const reveal = useCallback(() => {
+    requestAnimationFrame(() => {
+      const field = TextInput.State.currentlyFocusedInput();
+      const keyboard = Keyboard.metrics();
+      if (!field || !keyboard) return;
+      scroll.current?.measureInWindow((_, top, _width, height) => {
+        field.measureInWindow((_x, y, _w, h) => {
+          if (!scroll.current || !Keyboard.isVisible() || field !== TextInput.State.currentlyFocusedInput()) return;
+          const target = keyboardVisibility(top, height, keyboard.screenY, y, h, offset.current);
+          setOverlap(target.overlap);
+          if (target.y !== offset.current) scroll.current.scrollTo({ y: target.y, animated: false });
+        });
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const shown = Keyboard.addListener('keyboardDidShow', reveal);
+    const hidden = Keyboard.addListener('keyboardDidHide', () => setOverlap(0));
+    return () => { shown.remove(); hidden.remove(); };
+  }, [reveal]);
+  const android = Platform.OS === 'android';
   const [accounts, setAccounts] = useState<ActiveAccountOption[]>([]);
   const [transfers, setTransfers] = useState<AccountTransfer[]>([]);
   const [loading, setLoading] = useState(true);
@@ -81,11 +113,12 @@ export default function TransfersScreen() {
     setMessage('');
   };
 
+  const submission = useSubmission('transfer', () => { resetForm(); void load(); });
   const startEdit = (transfer: AccountTransfer) => {
     setEditing(transfer);
     setSourceId(transfer.source_account_id);
     setDestinationId(transfer.destination_account_id);
-    setAmount((transfer.amount_paise / 100).toFixed(2));
+    setAmount(amountInput(transfer.amount_paise));
     setDate(transfer.occurred_at.slice(0, 10));
     setDescription(transfer.description);
     setNotes(transfer.notes ?? '');
@@ -103,7 +136,7 @@ export default function TransfersScreen() {
     try {
       const input = { sourceAccountId: sourceId, destinationAccountId: destinationId, amountPaise, occurredAt: date, description, notes };
       if (editing) await replaceAccountTransfer(database, editing.id, input);
-      else await createAccountTransfer(database, input);
+      else return await submission.submit({kind:'transfer',input});
       resetForm();
       await load();
     } catch (error) {
@@ -138,14 +171,21 @@ export default function TransfersScreen() {
 
   return (
     <GlassScreen>
-      <ScrollView {...pageScrollProps} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView {...pageScrollProps} ref={scroll}
+        onLayout={android ? reveal : undefined}
+        onScroll={android ? event => { offset.current = event.nativeEvent.contentOffset.y; } : undefined}
+        scrollEventThrottle={android ? 16 : undefined}
+        contentContainerStyle={[styles.content, overlap > 0 && { paddingBottom: styles.content.paddingBottom + overlap }]}
+        keyboardShouldPersistTaps="handled">
         <PageHeader leading={<Text accessibilityRole="header" style={styles.title}>Transfers</Text>}>
           <Action light label="‹ Back" onPress={() => router.canGoBack() ? router.back() : router.replace('/accounts')} />
         </PageHeader>
-        <Text style={styles.subtitle}>Move money between your accounts. Transfers do not count as income or spending.</Text>
+        <Text style={styles.subtitle}>Move money between your accounts. Transfers do not count as income or spending. Card settlements are unavailable. Do not enter them as expenses.</Text>
 
         <View style={styles.card}>
           <Lens layer="trend" />
+          {!editing && !!submission.error && <Text accessibilityRole="alert" style={styles.message}>{submission.error}</Text>}
+          {!editing && submission.review ? submission.review : <>
           <Text style={styles.sectionTitle}>{editing ? 'Correct transfer' : 'New transfer'}</Text>
           {!loading && accounts.length < 2 && <Text style={styles.subtitle}>Transfers require two active cash, bank or wallet accounts.</Text>}
           <Text style={styles.label}>From</Text>
@@ -153,16 +193,17 @@ export default function TransfersScreen() {
           <Text style={styles.label}>To</Text>
           <View style={styles.choices}>{accounts.map((account) => <GlassChoice key={`to-${account.id}`} label={account.name} selected={destinationId === account.id} disabled={sourceId === account.id} onPress={() => chooseAccount(account, false)} />)}</View>
           <Text style={styles.label}>Amount (₹)</Text>
-          <GlassInput value={amount} onChangeText={setAmount} placeholder="0.00" keyboardType="decimal-pad" style={styles.input} />
+          <GlassInput onFocus={android ? reveal : undefined} value={amount} onChangeText={setAmount} placeholder="0.00" keyboardType="decimal-pad" style={styles.input} />
           <Text style={styles.label}>Date (YYYY-MM-DD)</Text>
-          <GlassInput value={date} onChangeText={setDate} placeholder="2026-01-31" keyboardType="numbers-and-punctuation" style={styles.input} />
+          <GlassInput onFocus={android ? reveal : undefined} value={date} onChangeText={setDate} placeholder="2026-01-31" keyboardType="numbers-and-punctuation" style={styles.input} />
           <Text style={styles.label}>Description</Text>
-          <GlassInput value={description} onChangeText={setDescription} placeholder="e.g. Monthly savings transfer" style={styles.input} />
+          <GlassInput onFocus={android ? reveal : undefined} value={description} onChangeText={setDescription} placeholder="e.g. Monthly savings transfer" style={styles.input} />
           <Text style={styles.label}>Notes (optional)</Text>
-          <GlassInput value={notes} onChangeText={setNotes} placeholder="Add a note" style={styles.input} />
+          <GlassInput onFocus={android ? reveal : undefined} value={notes} onChangeText={setNotes} placeholder="Add a note" style={styles.input} />
           {message ? <Text style={styles.message}>{message}</Text> : null}
-          <Pressable accessibilityRole="button" onPress={() => void save()} disabled={saving || accounts.length < 2} style={[styles.primaryButton, (saving || accounts.length < 2) && styles.disabled]}><Text style={styles.primaryText}>{saving ? 'Saving…' : editing ? 'Save correction' : 'Record transfer'}</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={() => void save()} disabled={saving || submission.busy || accounts.length < 2} style={[styles.primaryButton, (saving || accounts.length < 2) && styles.disabled]}><Text style={styles.primaryText}>{saving ? 'Saving…' : editing ? 'Save correction' : 'Record transfer'}</Text></Pressable>
           {editing ? <Pressable accessibilityRole="button" onPress={resetForm} style={styles.cancelButton}><Text style={styles.cancelText}>Cancel correction</Text></Pressable> : null}
+          </>}
         </View>
 
         <PageHeader style={styles.historyHeader} leading={<Text style={styles.sectionTitle}>Transfer history</Text>}>

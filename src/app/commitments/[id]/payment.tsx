@@ -71,6 +71,7 @@ export default function PaymentScreen() {
           <Action label="View commitment" onPress={() => from === 'details' && router.canGoBack() ? router.back() :
             router.replace({ pathname: '/commitments/[id]', params: { id } })} />
         </> : !data || failed || !item ? <Loading failed={failed} refresh={refresh} /> :
+          data.detail.conflict ? <GlassCard><Text style={ui.error}>Review the loan balance and past allocations before making another payment.</Text></GlassCard> :
           !item.active || !next ? <GlassCard><Text style={ui.body}>No payable installment.</Text></GlassCard> : <>
             <Text accessibilityRole="header" style={ui.title}>{item.name}</Text>
             <FinancialSummaryCard>

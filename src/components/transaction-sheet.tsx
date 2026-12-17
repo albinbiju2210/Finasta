@@ -1,3 +1,5 @@
+import { useSubmission } from './submission';
+import { lockedSpending } from '../core/closed-spending';
 import { PageHeader, sheetInsets } from '@/components/page-header';
 import { GlassGroup } from '@/components/glass-motion';
 import { palette as c, glass } from '@/constants/theme';
@@ -49,6 +51,8 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
+  const submission = useSubmission('entry', () => {}, () => saved('Transaction saved.'));
+  const creating = !entry && !filtering;
   function setDraft(next: typeof draft) {
     setError('');
     updateDraft(next);
@@ -67,7 +71,8 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
     mode === 'delete' ? 'Delete transaction?' : entry ? 'Edit transaction' : 'New transaction';
 
   function dismiss() {
-    if (lock.current) return;
+    if (lock.current || (creating && submission.busy)) return;
+    if (creating && submission.review) { saved('Check your submission in Add.'); return; }
     if (mode === 'delete') { setError(''); setMode('details'); }
     else close();
   }
@@ -83,6 +88,7 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
     if (lock.current) return;
     const input = mode === 'delete' && entry ? null : validate(draft, data, entry);
     if (typeof input === 'string') return setError(input);
+    if (creating && input) return submission.submit({kind:'entry',input});
     lock.current = true;
     setBusy(true);
     setError('');
@@ -92,7 +98,7 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
       saved(!input ? 'Transaction deleted.' : entry ? 'Transaction updated.' : 'Transaction saved.');
     } catch (cause) {
       console.error(cause);
-      setError('Couldn’t save this change. Close and reopen the transaction to check its current state.');
+      setError(cause instanceof Error && cause.message === lockedSpending ? lockedSpending : 'Couldn’t save this change. Close and reopen the transaction to check its current state.');
       lock.current = false;
       setBusy(false);
     }
@@ -139,7 +145,7 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
             <Action light label={mode === 'details' ? 'Close' : 'Cancel'} disabled={busy} onPress={dismiss} />
           </PageHeader>
           <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled" pointerEvents={busy ? 'none' : 'auto'}>
-            {mode === 'filters' ? <>
+            {creating && submission.review ? submission.review : mode === 'filters' ? <>
               <Text style={ui.name}>Reporting period</Text>
               <GlassGroup style={ui.row}>
                 {(['This month', 'Last month', 'All dates'] as const).map(label => {
@@ -172,7 +178,7 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
               </> : selection}
               {data.accounts.some(a => a.id === draft.account && a.type === 'credit') && type === 'income' &&
                 <Text style={ui.body}>Credit account income records are excluded from reported income.</Text>}
-              <Text style={ui.meta}>Use this form for income and purchases. Record transfers and commitment payments in their own screens. Use Debts & Receivables for personal borrowing and lending.</Text>
+              <Text style={ui.meta}>Card purchases count as spending. Do not enter a card payment as another expense. Card settlements are unavailable. Use this form for income and purchases. Record transfers and commitment payments in their own screens. Use Debts & Receivables for personal borrowing and lending.</Text>
             </> : entry && <>
               <Text style={ui.title}>{money(entry.amount_paise)}</Text>
               <Text style={ui.heading}>{entry.description}</Text>
@@ -201,10 +207,11 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
           </ScrollView>
           {mode !== 'details' && <View style={s.footer}>
             {!!error && <Text accessibilityRole="alert" style={ui.error}>{error}</Text>}
-            {filtering ? <View style={[ui.row, ui.between]}>
+            {creating && !!submission.error && <Text accessibilityRole="alert" style={ui.error}>{submission.error}</Text>}
+            {creating && submission.review ? null : filtering ? <View style={[ui.row, ui.between]}>
               <Action light label="Reset all" onPress={() => apply(all)} />
               <Action label="Apply filters" onPress={applyFilters} />
-            </View> : <Action destructive={mode === 'delete'} disabled={busy} label={busy ? 'Saving…' : mode === 'delete' ? 'Confirm deletion' :
+            </View> : <Action destructive={mode === 'delete'} disabled={busy || (creating && submission.busy)} label={busy ? 'Saving…' : mode === 'delete' ? 'Confirm deletion' :
               entry ? 'Update transaction' : 'Save transaction'} onPress={submit} />}
           </View>}
         </View>

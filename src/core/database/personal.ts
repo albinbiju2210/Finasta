@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { setState } from '../report-source';
-import { checkLegacy, inspectLedger, verifyBacking } from './integrity';
+import { checkLegacy, inspectLedger } from './integrity';
 import { root } from './ownership';
 
 const immutable = ['personal_requests', 'personal_parties', 'personal_agreements',
@@ -325,11 +325,17 @@ export async function checkKeys(db: SQLiteDatabase) {
   if (row?.foreign_keys !== 1) throw new Error('Foreign keys required for personal postings.');
 }
 
+// Restore checks run before commit. A rejected candidate must not block
+// the unchanged live provider after rollback.
+export async function validateLedger(db: SQLiteDatabase) {
+  await checkKeys(db);
+  await checkLegacy(db, 7);
+  await inspectLedger(db, schema + guards);
+}
+
 export async function diagnose(db: SQLiteDatabase) {
   try {
-    await checkKeys(db);
-    await checkLegacy(db, 7);
-    await inspectLedger(db, schema + guards);
+    await validateLedger(db);
     return { ok: true as const };
   } catch (error) {
     setState(db, 'failed');

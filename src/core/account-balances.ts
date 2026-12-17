@@ -1,3 +1,4 @@
+import { personalEnabled } from './report-source';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 export type AccountBalance = {
@@ -74,4 +75,17 @@ export function getAvailableBalancePaise(
   }
 
   return total;
+}
+
+/** Check inside the caller's transaction, before a movement can commit. */
+export async function verifyPostedBalances(db: SQLiteDatabase) {
+  if (!personalEnabled(db)) return;
+  try {
+    getAvailableBalancePaise(await getAccountBalances(db));
+  } catch (error) {
+    if (error instanceof RangeError || (error instanceof Error && /integer overflow/i.test(error.message))) {
+      throw new Error('Account balance exceeds supported integer paise.');
+    }
+    throw error;
+  }
 }

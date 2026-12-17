@@ -1,3 +1,4 @@
+import { RecoveryPanel } from '@/components/recovery-panel';
 import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { glass, palette as c, type as typography } from '@/constants/theme';
 import { GlassScreen, GlassCard } from '@/components/glass';
@@ -23,6 +24,7 @@ export default function SettingsScreen() {
             </View>
           ))}
         </GlassCard>
+        <RecoveryPanel />
       </ScrollView>
     </GlassScreen>
   );

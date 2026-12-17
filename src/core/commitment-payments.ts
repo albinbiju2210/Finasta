@@ -1,7 +1,10 @@
+import { verifyPostedBalances } from './account-balances';
+import { requireOpenSpending } from './closed-spending';
+import { advanceDueDate, isValidDateOnly, validateEmiDates } from './emi-dates';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { allocateLoanPayment } from './loan-payment';
-import { generateLoanSchedule } from './loan-schedule';
+import { allocationsMatch, checkLoanCompletion, generateLoanSchedule, reviewBalance } from './loan-schedule';
 import type { InterestMethod } from './loan-calculations';
 
 type LoanConfiguration = {
@@ -20,6 +23,7 @@ type CommitmentRow = {
   commitment_type: string;
   configuration_json: string;
   total_installments: number | null;
+  start_date: string;
   frequency: string;
   next_due_date: string | null;
 };
@@ -56,89 +60,6 @@ function createId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random()
     .toString(36)
     .slice(2, 10)}`;
-}
-
-function isValidDateOnly(value: string): boolean {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-
-  if (!match) {
-    return false;
-  }
-
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-
-  const date = new Date(Date.UTC(year, month - 1, day));
-
-  return (
-    date.getUTCFullYear() === year &&
-    date.getUTCMonth() === month - 1 &&
-    date.getUTCDate() === day
-  );
-}
-
-function advanceDueDate(
-  dueDate: string,
-  frequency: string
-): string | null {
-  if (!isValidDateOnly(dueDate)) {
-    throw new Error('Invalid commitment due date.');
-  }
-
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dueDate);
-  if (!match) return null;
-
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-
-  const date = new Date(Date.UTC(year, month - 1, day));
-
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    throw new Error('Invalid commitment due date.');
-  }
-
-  if (frequency === 'one_time') {
-    return null;
-  }
-
-  if (frequency === 'weekly') {
-    date.setUTCDate(date.getUTCDate() + 7);
-    return date.toISOString().slice(0, 10);
-  }
-
-  const monthsToAdd: Record<string, number> = {
-    monthly: 1,
-    quarterly: 3,
-    yearly: 12,
-  };
-
-  const months = monthsToAdd[frequency];
-
-  if (!months) {
-    throw new Error(`Unsupported commitment frequency: ${frequency}`);
-  }
-
-  const targetMonth = month - 1 + months;
-  const targetYear = year + Math.floor(targetMonth / 12);
-  const normalizedMonth = targetMonth % 12;
-
-  const lastDay = new Date(
-    Date.UTC(targetYear, normalizedMonth + 1, 0)
-  ).getUTCDate();
-
-  const nextDay = Math.min(day, lastDay);
-
-  return [
-    targetYear,
-    String(normalizedMonth + 1).padStart(2, '0'),
-    String(nextDay).padStart(2, '0'),
-  ].join('-');
 }
 
 export async function recordCommitmentPayment(
@@ -198,7 +119,7 @@ export async function recordCommitmentPayment(
       await database.getFirstAsync<CommitmentRow>(
         `SELECT id, name, commitment_type,
                 configuration_json, total_installments,
-                frequency, next_due_date
+                start_date, frequency, next_due_date
          FROM financial_commitments
          WHERE id = ? AND is_active = 1`,
         commitmentId
@@ -207,6 +128,8 @@ export async function recordCommitmentPayment(
     if (!commitment) {
       throw new Error('Active commitment not found.');
     }
+
+    validateEmiDates(commitment.start_date, paidAt.slice(0, 10), commitment.next_due_date, input.nextDueDate);
 
     if (commitment.commitment_type !== 'emi') {
       throw new Error('This commitment is not an EMI loan.');
@@ -287,6 +210,10 @@ export async function recordCommitmentPayment(
          WHERE p.commitment_id = ?`,
         commitmentId
       );
+
+    if (!allocationsMatch(schedule, [...existingPayments, ...existingAllocations], loan.outstandingPrincipalPaise)) {
+      throw new Error(reviewBalance);
+    }
 
     // Find the first instalment that is not fully paid.
     const allocations = schedule.map((installment) => {
@@ -399,6 +326,9 @@ export async function recordCommitmentPayment(
 
     let nextDueDate = commitment.next_due_date;
 
+    if (input.nextDueDate && (!currentInstallmentCompleted || !remainingInstallments || commitment.frequency === 'one_time')) {
+      throw new Error('This payment cannot advance the due date.');
+    }
     if (currentInstallmentCompleted) {
       if (remainingInstallments === 0) {
         nextDueDate = null;
@@ -437,11 +367,8 @@ export async function recordCommitmentPayment(
       }
     }
 
-    const outstandingPrincipalPaise = Math.max(
-      0,
-      loan.outstandingPrincipalPaise -
-        allocation.principalPaidPaise
-    );
+    const outstandingPrincipalPaise = loan.outstandingPrincipalPaise - allocation.principalPaidPaise;
+    checkLoanCompletion(outstandingPrincipalPaise, remainingInstallments);
 
     const updatedConfiguration: LoanConfiguration = {
       ...configuration,
@@ -451,6 +378,7 @@ export async function recordCommitmentPayment(
       },
     };
 
+    if (allocation.interestPaidPaise > 0) await requireOpenSpending(database, paidAt);
     // Create the expense transaction.
     await database.runAsync(
       `INSERT INTO transactions
@@ -502,6 +430,7 @@ export async function recordCommitmentPayment(
       commitmentId
     );
 
+    await verifyPostedBalances(database);
     result = {
       transactionId,
       paymentId,

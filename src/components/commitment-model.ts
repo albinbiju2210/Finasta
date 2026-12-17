@@ -1,3 +1,4 @@
+import { validateEmiDates } from '../core/emi-dates';
 import { statement } from '../core/database/ownership';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { getActiveAccounts } from '../core/account-management';
@@ -5,8 +6,8 @@ import { listCommitmentPaymentHistory } from '../core/commitment-payment-history
 import { setCommitmentActive } from '../core/commitment-management';
 import { recordCommitmentPayment } from '../core/commitment-payments';
 import { getLoanAnalyticsSummary } from '../core/financial-analytics';
-import { calculateLoan } from '../core/loan-calculations';
-import { generateLoanSchedule, type LoanScheduleInput } from '../core/loan-schedule';
+import { calculateLoan, MAX_LOAN_TENURE_MONTHS } from '../core/loan-calculations';
+import { allocationsMatch, generateLoanSchedule, reviewBalance, type LoanScheduleInput } from '../core/loan-schedule';
 import { allocateLoanPayment } from '../core/loan-payment';
 import { localDay, parseAmount, validDay } from './transaction-model';
 
@@ -37,18 +38,27 @@ function sum(values: number[]) {
 }
 
 function describe(row: Row, today: string, through: string) {
-  const config: { loan?: Loan; provider?: string } = JSON.parse(row.configuration_json || '{}');
-  const loan = row.commitment_type === 'emi' ? config.loan : undefined;
+  let config: { loan?: Loan; provider?: string } = {};
+  let invalid = false;
+  try {
+    config = JSON.parse(row.configuration_json || '{}');
+    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error();
+  } catch { invalid = true; config = {}; }
+  const candidate = row.commitment_type === 'emi' ? config.loan : undefined;
+  const loan = candidate && Number.isSafeInteger(candidate.outstandingPrincipalPaise) &&
+    candidate.outstandingPrincipalPaise >= 0 ? candidate : undefined;
   const provider = typeof config.provider === 'string' ? config.provider : '';
-  const completed = !!loan && row.remaining_installments === 0 && row.payments > 0;
-  const active = row.is_active === 1 && !completed;
+  const closed = !!loan && row.remaining_installments === 0 && row.payments > 0;
+  const needsReview = invalid || (!!candidate && !loan) || (closed && loan.outstandingPrincipalPaise !== 0);
+  const completed = closed && !needsReview;
+  const active = row.is_active === 1 && !closed;
   const due = row.next_due_date;
-  const status = completed ? 'Completed' : !active ? 'Archived' : !due || !validDay(due) ? 'Active'
+  const status = needsReview ? 'Needs review' : completed ? 'Completed' : !active ? 'Archived' : !due || !validDay(due) ? 'Active'
     : due < today ? 'Overdue' : due === today ? 'Due today' : due <= through ? 'Upcoming' : 'Active';
   const paidCount = row.total_installments !== null && row.remaining_installments !== null
     ? row.total_installments - row.remaining_installments : null;
   const progress = paidCount !== null && row.total_installments ? paidCount / row.total_installments : null;
-  return { ...row, provider, loan, completed, active, status, paidCount, progress };
+  return { ...row, provider, loan, needsReview, completed, active, status, paidCount, progress };
 }
 export type Commitment = ReturnType<typeof describe>;
 
@@ -114,6 +124,9 @@ export function prepare(draft: Draft) {
     if (!/^\d+$/.test(draft.months.trim()) || !Number.isSafeInteger(tenureMonths) || tenureMonths < 1) {
       throw new Error('Enter a positive whole number of months.');
     }
+    if (tenureMonths > MAX_LOAN_TENURE_MONTHS) {
+      throw new Error(`Loan term cannot exceed ${MAX_LOAN_TENURE_MONTHS.toLocaleString('en-IN')} months.`);
+    }
     loan = { principalPaise, outstandingPrincipalPaise: principalPaise, annualInterestRate, tenureMonths, interestMethod: method };
     const result = calculateLoan(loan);
     calculated = result.monthlyEmiPaise;
@@ -150,7 +163,7 @@ export async function editCommitment(db: SQLiteDatabase, row: Commitment, fields
 
 export async function toggleArchive(db: SQLiteDatabase, item: Commitment) {
   const [fresh] = await read(db, localDay(), item.id);
-  if (!fresh || fresh.completed || fresh.active !== item.active) throw new Error('Commitment changed or completed. Reload first.');
+  if (!fresh || fresh.needsReview || fresh.completed || fresh.active !== item.active) throw new Error('Commitment changed or completed. Reload first.');
   await setCommitmentActive(db, item.id, !item.active);
 }
 
@@ -174,16 +187,19 @@ export async function details(db: SQLiteDatabase, id: string) {
       principal: sum([previous?.principal ?? 0, row.principal_paid_paise]),
     });
   }
-  const schedule = (item.loan ? generateLoanSchedule(item.loan) : []).map(row => {
+  const rows = item.loan ? generateLoanSchedule(item.loan) : [];
+  const conflict = item.needsReview || (!!item.loan &&
+    !allocationsMatch(rows, [...history, ...manual], item.loan.outstandingPrincipalPaise));
+  const schedule = rows.map(row => {
     const { interest = 0, principal = 0 } = applied.get(row.installment) ?? {};
     const paid = sum([interest, principal]);
     const complete = interest >= row.interestPaise && principal >= row.principalPaidPaise;
     const due = history.find(p => p.installment_number === row.installment && p.due_date)?.due_date;
-    return { ...row, interest, principal, paid, complete, due, remaining: row.emiPaise - paid };
+    return { ...row, interest, principal, paid, complete, due, remaining: Math.max(0, row.emiPaise - paid) };
   });
   const next = schedule.find(row => !row.complete);
   const open = schedule.filter(row => !row.complete).length;
-  return { item, payments, schedule, next, open, manualCount: manual.length,
+  return { item, payments, conflict, schedule, next, open, manualCount: manual.length,
     scheduled: sum(schedule.map(r => r.emiPaise)), scheduledInterest: sum(schedule.map(r => r.interestPaise)) };
 }
 
@@ -201,9 +217,11 @@ export function reviewPayment(data: Detail, input: {
   accountId: string; categoryId: string; amount: string; date: string; override: string; notes: string;
 }) {
   const { item, next } = data;
+  if (data.conflict) throw new Error(reviewBalance);
   if (!item.active || !next) throw new Error('No payable installment.');
   if (!input.accountId || !input.categoryId) throw new Error('Select an account and expense category.');
   if (!validDay(input.date) || (input.override && !validDay(input.override))) throw new Error('Enter valid dates in YYYY-MM-DD format.');
+  validateEmiDates(item.start_date, input.date, item.next_due_date, input.override);
   const paymentAmountPaise = requiredAmount(input.amount);
   const split = allocateLoanPayment({ installment: next, paymentAmountPaise,
     alreadyPaidInterestPaise: next.interest, alreadyPaidPrincipalPaise: next.principal });
@@ -212,7 +230,7 @@ export function reviewPayment(data: Detail, input: {
   if (!advances && input.override) throw new Error('Clear the override. This payment cannot advance the due date.');
   const request = {
     commitmentId: item.id, accountId: input.accountId, categoryId: input.categoryId, paymentAmountPaise,
-    paidAt: new Date(input.date + 'T12:00:00').toISOString(), dueDate: item.next_due_date ?? undefined,
+    paidAt: input.date + 'T12:00:00', dueDate: item.next_due_date ?? undefined,
     nextDueDate: input.override || undefined, notes: input.notes,
     reviewed: {
       paymentCount: data.payments.length, allocationCount: data.manualCount,

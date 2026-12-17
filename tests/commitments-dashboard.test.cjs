@@ -79,13 +79,14 @@ test('exact paise, rate, dates and term validation reject unsafe drafts', async 
     { due: '2090-02-29' }, { principal: '0' }, { months: '2.5' }, { rate: '-1' }, { end: '2089-01-01' }]) {
     await assert.rejects(createCommitment(db, { ...terms, ...invalid }));
   }
+  await assert.rejects(createCommitment(db, { ...terms, months: '1201' }), /cannot exceed 1,200 months/);
   assert.equal(await count(db, 'financial_commitments'), 0);
 });
 
-test('calculated and scheduled values preserve protected flat and reducing behavior', async t => {
+test('tracked flat and reducing schedules close principal exactly', async t => {
   const db = await fixture(t);
   for (const [method, principal, months, rate, emi, scheduled, interest, residual] of [
-    ['flat', '12345.67', '17', '9.75', 82652, 1405084, 170527, 10],
+    ['flat', '12345.67', '17', '9.75', 82652, 1405092, 170525, 0],
     ['reducing', '150000', '48', '10', 380439, 18261059, 3261059, 0],
   ]) {
     const draft = { ...terms, method, principal, months, rate };
@@ -96,6 +97,25 @@ test('calculated and scheduled values preserve protected flat and reducing behav
     assert.equal(data.schedule.at(-1).closingPrincipalPaise, residual);
     assert.equal(data.next.emiPaise, generateLoanSchedule(data.item.loan)[0].emiPaise);
   }
+});
+
+test('interest-free EMI payments leave the last paise due until actually paid', async t => {
+  const db = await fixture(t);
+  const id = await createCommitment(db, { ...terms, amount: '333.33', months: '3', rate: '0' });
+  for (const date of ['2090-01-31', '2090-02-28', '2090-03-28']) {
+    const review = reviewPayment(await details(db, id), { ...payment, amount: '333.33', date });
+    assert.equal(review.interestPaidPaise, 0);
+    await review.save(db);
+  }
+  const partial = await details(db, id);
+  assert.equal(partial.next.remaining, 1);
+  const final = await reviewPayment(partial, { ...payment, amount: '0.01', date: '2090-03-29' }).save(db);
+  assert.equal(final.outstandingPrincipalPaise, 0);
+  const settled = await details(db, id);
+  assert.equal(settled.open, 0);
+  assert.equal(settled.scheduled, 100000);
+  assert.equal(settled.scheduledInterest, 0);
+  assert.equal(settled.payments.length, 4);
 });
 
 test('partial review, stale replay protection, month end, completion and preserved history', async t => {
@@ -218,4 +238,100 @@ test('review of a changed loan cannot write a transaction, even if the initial s
   const fresh = await details(db, id);
   await reviewPayment(fresh, payment).save(db);
   assert.equal((await details(db, id)).item.provider, 'Updated');
+});
+
+for (const method of ['flat', 'reducing']) {
+  test(method + ' loan posts all 12 dues with zero closing principal', async t => {
+    const db = await fixture(t);
+    const draft = { ...terms, method, principal: '100000', rate: '8', months: '12' };
+    const id = await createCommitment(db, draft);
+    let data = await details(db, id);
+    let paid = 0;
+    for (let i = 1; i <= 12; i++) {
+      assert.equal(data.next.installment, i);
+      const amount = (data.next.remaining / 100).toFixed(2);
+      const result = await reviewPayment(data, { ...payment, amount, date: data.item.next_due_date }).save(db);
+      paid += result.principalPaidPaise;
+      assert.equal(result.outstandingPrincipalPaise, 10000000 - paid);
+      data = await details(db, id);
+      assert.equal(data.item.completed, i === 12);
+      assert.equal(data.conflict, false);
+    }
+    assert.equal(paid, 10000000);
+    assert.equal(data.payments.length, 12);
+    assert.equal(data.item.loan.outstandingPrincipalPaise, 0);
+    assert.equal(data.open, 0);
+    assert.equal(data.scheduled, paid + data.scheduledInterest);
+    assert.equal((await dashboard(db, today)).analytics.outstandingPrincipalPaise, 0);
+  });
+}
+
+test('previously closed loan with residual principal is flagged without rewriting payments', async t => {
+  const db = await fixture(t);
+  const id = await createCommitment(db, terms);
+  await reviewPayment(await details(db, id), payment).save(db);
+  await db.runAsync("UPDATE financial_commitments SET is_active=0, remaining_installments=0 WHERE id=?", id);
+  const before = await db.getAllAsync('SELECT * FROM commitment_payments');
+  const data = await details(db, id);
+  assert.equal(data.item.status, 'Needs review');
+  assert.equal(data.item.completed, false);
+  assert.throws(() => reviewPayment(data, payment), /Review the loan/);
+  assert.deepEqual(await db.getAllAsync('SELECT * FROM commitment_payments'), before);
+});
+
+test('EMI guard rejects pre-start dates and non-advancing overrides before any posting', async t => {
+  const db = await fixture(t);
+  const id = await createCommitment(db, terms);
+  const original = await details(db, id);
+  const { recordCommitmentPayment } = require('../src/core/commitment-payments.ts');
+  const valid = reviewPayment(original, payment).request;
+  for (const date of ['2089-12-31', '2090-01-31', '2090-01-03']) {
+    assert.throws(() => reviewPayment(original, { ...payment, override: date }), /Next due/);
+    await assert.rejects(recordCommitmentPayment(db, { ...valid, nextDueDate: date }), /Next due/);
+  }
+  assert.throws(() => reviewPayment(original, { ...payment, date: '2089-12-31' }), /before the loan/);
+  await assert.rejects(recordCommitmentPayment(db, { ...valid, paidAt: '2089-12-31T12:00:00' }), /before the loan/);
+  assert.deepEqual(await details(db, id), original);
+  assert.equal(await count(db, 'transactions'), 0);
+});
+
+test('early, partial and missed EMI dates preserve local calendar day and prior history', async t => {
+  const db = await fixture(t);
+  const id = await createCommitment(db, { ...terms, start: '2024-01-01', due: '2024-01-31', months: '3', principal: '1500' });
+  const pay = async (amount, date) => reviewPayment(await details(db, id), { ...payment, amount, date }).save(db);
+  const first = await pay('10', '2024-01-01');
+  assert.equal((await details(db, id)).item.next_due_date, '2024-01-31');
+  const history = () => db.getFirstAsync('SELECT * FROM commitment_payments WHERE id=?', first.paymentId);
+  const row = await history();
+  assert.equal(row.paid_at.slice(0, 10), '2024-01-01');
+  await pay('505', '2024-01-02');
+  assert.equal((await details(db, id)).item.next_due_date, '2024-02-29');
+  assert.equal((await dashboard(db, '2024-04-01')).overdue.length, 1);
+  await pay('515', '2024-04-01');
+  const next = await details(db, id);
+  assert.equal(next.item.next_due_date, '2024-03-29');
+  assert.equal(next.next.installment, 3);
+  assert.equal(next.item.loan.outstandingPrincipalPaise, 50000);
+  assert.deepEqual(await history(), row);
+  const entry = (await loadActivity(db)).entries.find(r => r.id === first.transactionId);
+  await assert.rejects(saveEntry(db, { accountId:'a', categoryId:'cat_food', type:'expense', description:'EMI',
+    occurredAt:'2023-12-31', amountPaise:1000 }, entry), /before the loan/);
+  assert.deepEqual(await history(), row);
+});
+
+test('manual allocation moves a reminder only when fully paid and clears the last one', async t => {
+  const db = await fixture(t);
+  const id = await createCommitment(db, { ...terms, principal:'1500', months:'3' });
+  const { paymentId } = await reviewPayment(await details(db,id), { ...payment, amount:'1545' }).save(db);
+  const apply = (installmentNumber, amountPaise) => allocateUnappliedPayment(db, { paymentId, installmentNumber, amountPaise });
+  await apply(2, 1000);
+  assert.equal((await details(db,id)).item.next_due_date, '2090-02-28');
+  await apply(2, 50500);
+  assert.equal((await details(db,id)).item.next_due_date, '2090-03-28');
+  await apply(3, 51500);
+  const data = await details(db,id);
+  assert.equal(data.item.next_due_date, null);
+  assert.equal(data.item.loan.outstandingPrincipalPaise, 0);
+  assert.equal(data.item.completed, true);
+  assert.equal(await count(db,'transactions'), 1);
 });

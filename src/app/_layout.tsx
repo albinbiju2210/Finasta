@@ -1,8 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
+import { AfterRestore } from '@/components/recovery-panel';
 import { SQLiteProvider } from 'expo-sqlite';
-import { StatusBar, Text, View } from 'react-native';
+import { Alert, Platform, StatusBar, Text, View } from 'react-native';
 import { palette } from '@/constants/theme';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
@@ -14,7 +15,7 @@ function StartupFailure({ message }: { message: string }) {
   useEffect(() => { void SplashScreen.hideAsync(); }, []);
   return (
     <View style={{ flex: 1, justifyContent: 'center', padding: 24, gap: 16, backgroundColor: palette.background }}>
-      <Text accessibilityRole="header" style={{ fontSize: 22, color: palette.text }}>FINASTA couldn't open your data</Text>
+      <Text accessibilityRole="header" style={{ fontSize: 22, color: palette.text }}>FINASTA couldn&apos;t open your data</Text>
       <Text accessibilityRole="alert" style={{ color: palette.text }}>{message}</Text>
       <Text style={{ color: palette.text }}>Keep your app data. Close FINASTA and reopen it with the latest supported build. If this continues, seek recovery help before clearing storage or reinstalling.</Text>
     </View>
@@ -33,6 +34,7 @@ export function ErrorBoundary({ error }: { error: Error }) {
 }
 
 export default function RootLayout() {
+  const [generation, setGeneration] = useState(0);
   // A retired test launch must never fall through to the user's file.
   if (process.env.EXPO_PUBLIC_DEBT_SANDBOX === '1') {
     return <StartupFailure message="This preview configuration has retired. No database was opened." />;
@@ -49,7 +51,13 @@ export default function RootLayout() {
       >
         <StatusBar barStyle="dark-content" />
         <AnimatedSplashOverlay />
-        <Stack screenOptions={{ headerShown: false }}>
+        <AfterRestore.Provider value={() => {
+          setGeneration(g => g + 1);
+          const message = 'Your verified backup replaced the previous data.';
+          if (Platform.OS === 'web') window.alert('Restore complete. ' + message);
+          else Alert.alert('Restore complete', message);
+        }}>
+        <Stack key={generation} screenOptions={{ headerShown: false }}>
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="income" />
           <Stack.Screen name="transfers" />
@@ -57,6 +65,7 @@ export default function RootLayout() {
           <Stack.Screen name="transfer-details/[id]" />
           <Stack.Screen name="commitments/[id]" />
         </Stack>
+        </AfterRestore.Provider>
       </ThemeProvider>
     </SQLiteProvider>
   );

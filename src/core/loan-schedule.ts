@@ -1,12 +1,6 @@
-import { calculateLoan } from './loan-calculations';
-import type { InterestMethod } from './loan-calculations';
+import { repaymentTerms, type LoanTerms } from './loan-calculation-utils';
 
-export type LoanScheduleInput = {
-  principalPaise: number;
-  annualInterestRate: number;
-  tenureMonths: number;
-  interestMethod: InterestMethod;
-};
+export type LoanScheduleInput = LoanTerms;
 
 export type LoanScheduleRow = {
   installment: number;
@@ -20,72 +14,22 @@ export type LoanScheduleRow = {
 export function generateLoanSchedule(
   loan: LoanScheduleInput
 ): LoanScheduleRow[] {
-  const {
-    principalPaise,
-    annualInterestRate,
-    tenureMonths,
-    interestMethod,
-  } = loan;
-
-  if (
-    !Number.isSafeInteger(principalPaise) ||
-    principalPaise <= 0 ||
-    !Number.isFinite(annualInterestRate) ||
-    annualInterestRate < 0 ||
-    !Number.isInteger(tenureMonths) ||
-    tenureMonths <= 0
-  ) {
-    throw new Error('Invalid loan details.');
-  }
-
-  const monthlyRate = annualInterestRate / 12 / 100;
-
+  const { emi, interestFor } = repaymentTerms(loan);
   const schedule: LoanScheduleRow[] = [];
-
-  const reducingEmi =
-    interestMethod === 'reducing'
-      ? calculateLoan({
-          principalPaise,
-          annualInterestRate,
-          tenureMonths,
-          interestMethod,
-        }).monthlyEmiPaise
-      : 0;
-
-  let outstanding = principalPaise;
-
-  const flatTotalInterest = Math.round(
-    principalPaise *
-      (annualInterestRate / 100) *
-      (tenureMonths / 12)
-  );
-
-  const flatEmi = Math.round(
-    (principalPaise + flatTotalInterest) / tenureMonths
-  );
-
-  for (let month = 1; month <= tenureMonths; month++) {
+  let outstanding = loan.principalPaise;
+  let total = 0;
+  for (let month = 1; month <= loan.tenureMonths; month++) {
     const opening = outstanding;
-
-    const interest =
-      interestMethod === 'reducing'
-        ? Math.round(opening * monthlyRate)
-        : Math.round(flatTotalInterest / tenureMonths);
-
-    const emi = interestMethod === 'reducing'
-      ? reducingEmi
-      : flatEmi;
-
-    const principalPaid = Math.min(
-      outstanding,
-      emi - interest
-    );
-
-    outstanding = Math.max(
-      0,
-      outstanding - principalPaid
-    );
-
+    const interest = interestFor(opening, month);
+    // Only principal absorbs EMI rounding. Never turn a remainder into interest.
+    const principalPaid = month === loan.tenureMonths
+      ? opening
+      : Math.min(opening, emi - interest);
+    total += principalPaid + interest;
+    if (principalPaid < 0 || !Number.isSafeInteger(total)) {
+      throw new Error('Loan result exceeds the supported paise range.');
+    }
+    outstanding -= principalPaid;
     schedule.push({
       installment: month,
       openingPrincipalPaise: opening,
@@ -95,6 +39,39 @@ export function generateLoanSchedule(
       closingPrincipalPaise: outstanding,
     });
   }
-
   return schedule;
+}
+
+export const reviewBalance = 'Recorded payments do not match this schedule. Review the loan before applying more payments.';
+
+export function checkLoanCompletion(outstanding: number, remaining: number) {
+  if (!Number.isSafeInteger(outstanding) || outstanding < 0 || (remaining === 0 && outstanding !== 0)) {
+    throw new Error(reviewBalance);
+  }
+}
+
+type Applied = {
+  installment_number: number | null;
+  interest_paid_paise: number;
+  principal_paid_paise: number;
+};
+
+// Never reinterpret an older direct or manual allocation under new rounding.
+export function allocationsMatch(
+  schedule: LoanScheduleRow[], payments: Applied[], outstanding: number
+) {
+  const remaining = schedule.map(row => ({
+    principal: row.principalPaidPaise, interest: row.interestPaise,
+  }));
+  let balance = schedule[0].openingPrincipalPaise;
+  for (const payment of payments) {
+    const { installment_number: number, principal_paid_paise: principal, interest_paid_paise: interest } = payment;
+    if (!principal && !interest) continue;
+    const row = number && remaining[number - 1];
+    if (!row || principal < 0 || interest < 0 || principal > row.principal || interest > row.interest) return false;
+    row.principal -= principal;
+    row.interest -= interest;
+    balance -= principal;
+  }
+  return balance === outstanding;
 }

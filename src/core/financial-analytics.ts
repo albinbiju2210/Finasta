@@ -44,7 +44,7 @@ export type DashboardHighlights = {
 };
 
 export type LoanAnalyticsSummary = {
-  outstandingPrincipalPaise: number;
+  outstandingPrincipalPaise: number | null;
   interestPaidPaise: number;
 };
 
@@ -213,12 +213,16 @@ export async function getLoanAnalyticsSummary(
     `SELECT configuration_json FROM financial_commitments WHERE commitment_type = 'emi'`
   );
   let outstandingPrincipalPaise = 0;
+  let incomplete = false;
   for (const row of loans) {
     let configuration: { loan?: { outstandingPrincipalPaise?: number } };
     try { configuration = JSON.parse(row.configuration_json || '{}'); }
-    catch { throw new Error('Loan analytics could not read a commitment configuration.'); }
-    const outstanding = configuration.loan?.outstandingPrincipalPaise;
-    if (outstanding === undefined) continue;
+    catch { incomplete = true; continue; }
+    const outstanding = configuration?.loan?.outstandingPrincipalPaise;
+    if (outstanding === undefined || !Number.isSafeInteger(outstanding) || outstanding < 0) {
+      incomplete = true;
+      continue;
+    }
     outstandingPrincipalPaise = safeAdd(outstandingPrincipalPaise, outstanding);
   }
   const paidInterest = await database.getFirstAsync<{ amount_paise: number | null }>(
@@ -236,5 +240,5 @@ export async function getLoanAnalyticsSummary(
   if (!Number.isSafeInteger(interestPaidPaise) || interestPaidPaise < 0) {
     throw new Error('Loan interest total exceeds supported integer paise.');
   }
-  return { outstandingPrincipalPaise, interestPaidPaise };
+  return { outstandingPrincipalPaise: incomplete ? null : outstandingPrincipalPaise, interestPaidPaise };
 }

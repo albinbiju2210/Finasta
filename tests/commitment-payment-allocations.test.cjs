@@ -30,12 +30,12 @@ const loan = {
 
 const schedule = generateLoanSchedule(loan);
 
-function createDatabaseMock() {
+function createDatabaseMock(outstandingPrincipalPaise = schedule[0].closingPrincipalPaise) {
   const payment = {
     id: 'test_payment',
     commitment_id: 'test_loan',
     unapplied_paise: 100000,
-    configuration_json: JSON.stringify({ loan }),
+    configuration_json: JSON.stringify({ loan: { ...loan, outstandingPrincipalPaise } }),
     commitment_type: 'emi',
     is_active: 1,
   };
@@ -127,4 +127,12 @@ test('allows allocation to the earliest unpaid installment', async () => {
   assert.equal(result.amountPaise, 1000);
   assert.equal(allocations.length, 1);
   assert.equal(writes.length, 2);
+});
+
+test('manual allocation rejects stale principal without writing any rows', async () => {
+  const { database, writes } = createDatabaseMock(loan.principalPaise);
+  await assert.rejects(allocateUnappliedPayment(database, {
+    paymentId: 'test_payment', installmentNumber: 2, amountPaise: 1000,
+  }), /Review the loan/);
+  assert.equal(writes.length, 0);
 });
