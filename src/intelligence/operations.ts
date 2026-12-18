@@ -1,4 +1,5 @@
 import type { SQLiteDatabase as DB } from 'expo-sqlite';
+import { getActiveAccounts } from '../core/account-management';
 import { amountInput, loadActivity, removeEntry, saveEntry, validate } from '../components/transaction-model';
 import { catalog, room, saveAllocation } from '../components/budget-model';
 import { details, reviewPayment } from '../components/commitment-model';
@@ -44,7 +45,7 @@ export async function prepare(db:DB,d:Draft,id:string,today:string) {
   const kind=d.kind;
   const raw=d.amount;
   const n=amount(raw);
-  if(raw && !n)need('amount','Enter a positive amount in rupees, with at most two decimal places.');
+  if(raw!==undefined && !n)need('amount','Enter a positive amount in rupees, with at most two decimal places.');
   const value=()=>n??need('amount','How much in rupees?');
   const date=d.date||today;
   if(!isValidDateOnly(date)||date>today)need('date','Enter a valid posting date through today (YYYY-MM-DD).');
@@ -60,7 +61,10 @@ export async function prepare(db:DB,d:Draft,id:string,today:string) {
   }
   const categories=()=>db.getAllAsync<{id:string;name:string}>("SELECT id,name FROM categories WHERE type='expense' ORDER BY name");
   if(['expense','income','edit','reverse'].includes(kind)){
-    const data=await loadActivity(db);
+    const data=kind==='edit'||kind==='reverse'?await loadActivity(db):{
+      accounts:await getActiveAccounts(db),entries:[],historical:[],preferred:'',
+      categories:await db.getAllAsync<{id:string;name:string;type:'income'|'expense'}>('SELECT id,name,type FROM categories ORDER BY name'),
+    };
     const rows=data.entries.filter(r=>!r.payment_count&&!r.personal_label&&!r.card_kind&&!r.archived_at &&
       (!d.on||d.on===r.occurred_at.slice(0,10)) && (!d.filter||d.filter===r.type) &&
       (!d.find||[r.description,r.category_name].join(' ').toLowerCase().includes(d.find.toLowerCase())));
@@ -77,7 +81,7 @@ export async function prepare(db:DB,d:Draft,id:string,today:string) {
       });
     }
     const type=old?.type??(kind==='income'?'income':'expense');
-    const a=pick(type==='income'?liquid:accounts,d.account||old?.account_id,'account','posting account');
+    const a=pick(d.creditPurchase?accounts.filter(a=>a.type==='credit'):type==='income'?liquid:accounts,d.account||old?.account_id,'account',d.creditPurchase?'credit card':'posting account');
     const candidates=data.categories.filter(c=>c.type===type);
     const category=pick(candidates,d.category||old?.category_id||undefined,'category',type+' category');
     const entered=d.method??old?.payment_method??'';
@@ -147,12 +151,15 @@ export async function prepare(db:DB,d:Draft,id:string,today:string) {
     const list=ledger[side].list.filter(r=>!r.archived&&r.outstanding>0&&(!person||same(r.name,person)))
       .map(r=>({...r,name:r.name+' · '+rupees(r.outstanding)+' · '+r.opened}));
     const existing=opening?undefined:pick(list,d.record,'record',side==='lent'?'receivable':'borrowing',!!person);
-    const a=account();
     const total=value();
+    if(d.mixed&&!d.interest?.trim())need('interest','Of '+rupees(total)+' paid, how much was interest? Enter the exact amount.');
+    const selectedAccount=d.mixed?undefined:account();
     if(!opening&&!d.interest?.trim())need('interest','How much of this total is interest? Enter 0 for principal only.');
     let interest=0;
-    try{interest=d.interest && !/^0(?:\.0{1,2})?$/.test(d.interest)?amount(d.interest)??need('interest','Enter interest in rupees.'):paise('0');}catch{need('interest','Enter interest in rupees, including 0.');}
+    try{interest=d.interest && !/^0(?:\.0{1,2})?$/.test(d.interest)?amount(d.interest)??need('interest','Enter interest in rupees.'):paise('0');}catch{need('interest',d.mixed?'Enter the exact interest component in rupees.':'Enter interest in rupees, including 0.');}
+    if(d.mixed&&(interest<=0||interest>=total))need('interest','Enter interest between zero and the total for a mixed payment.');
     if(interest>total||opening&&interest)need('interest','Check the interest component.');
+    const a=selectedAccount??account();
     const principal=total-interest;
     if(existing&&principal>existing.outstanding)need('amount','Principal exceeds outstanding. Enter a smaller total.');
     const common={key:id,date,notes:note,principal,interest,account:a.id};

@@ -1,0 +1,11 @@
+# Reporting and query correctness
+
+H4 reproduced current entries appearing in a previous-month listing and a category question ignoring Last month. The shared resolver gives an explicit range precedence, then a relevant follow-up range, then the UI selection. Supported periods include today, yesterday, last weekday, month to date, last month, last 7 or 30 days and ISO day pairs. “Previous month” steps back from the contextual month. Invalid or unsupported ranges request clarification. Report periods do not change posting dates.
+
+User-entered calendar endpoints are inclusive. The SQL listing and drill-down compare from inclusive to the next day exclusive. Existing summary services take inclusive day strings, so the adapter keeps their established boundary contract. Calendar arithmetic uses date-only UTC shifts around the local business date. No timezone conversion of a historical entry was added.
+
+Untyped listings read ordinary transactions and economically relevant card events. Card purchases remain on the original transaction side. Typed listings use card_report_entries, exclude credit income and apply EXPENSE_AMOUNT_SQL to isolate reportable EMI amounts. User values are parameters. Search supports transaction type, category, account and description/notes/method terms. Example “show expense transactions category Food from Cash last month”. A deterministic tie-breaker and LIMIT 5 bound results. Generic account movements and reported spending can differ by design.
+
+Category analysis uses financeGroups and its signed totals. Trends compare the selected range with the previous calendar month for a month-start range within one month, otherwise the preceding equal-length period. Recurrence and savings scenarios retain separate fixed windows. Requests for explicit unsupported periods on those reports are declined.
+
+The H4 fixture distinguished February 28, February 29, March 1 and March 6. It checked type, account, category, last month, rolling seven days, an explicit pair and summary totals. The calendar case covered the January rollover and invalid dates. All seven 5.4 cases passed under Asia/Kolkata, America/New_York and UTC. Generic search still has scan costs on large histories. No indexes or schema changes were introduced.

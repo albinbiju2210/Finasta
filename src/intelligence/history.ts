@@ -1,4 +1,4 @@
-import { type Session,type Turn } from './conversation';
+import { empty,type Session,type Turn } from './conversation';
 import { validate } from './insights';
 
 // Persist display data only. Never recreate engine state from messages.
@@ -25,4 +25,17 @@ export function recover(text:string):Session{
     }
   }
   return JSON.parse(snapshot(data)) as Session;
+}
+
+type Store={readHistory:()=>string|null;storeHistory:(value:string|null)=>void};
+export function eraseHistory(store:Store){
+  store.storeHistory(null);
+  if(store.readHistory()!==null)throw Error('Could not clear retained chats.');
+  return empty();
+}
+
+// Clear before replacing the ledger so a process exit cannot expose old answers.
+export async function withClearedHistory<T>(store:Store,replace:()=>Promise<T>){
+  eraseHistory(store);
+  return replace();
 }

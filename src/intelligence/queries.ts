@@ -1,18 +1,18 @@
 import type { SQLiteDatabase as DB } from 'expo-sqlite';
-import { loadActivity } from '../components/transaction-model';
+import { listing } from './listing';
 import { details } from '../components/commitment-model';
 import { catalog } from '../components/budget-model';
 import { listBudgetPeriods,getBudgetPeriodSummary } from '../core/budget-workflows';
 import { getAccountTransfers } from '../core/account-transfers';
 import { getAccountBalances } from '../core/account-balances';
 import { readCard } from '../core/card-service';
-import { shift } from './period';
+import type { Period } from './period';
+import { until } from './report-range';
 import { rupees,same } from './operations';
 
-export type ReadResult={message:string};
-export async function query(db:DB,question:string,day:string):Promise<ReadResult|undefined>{
+export type ReadResult={message:string;record?:string};
+export async function query(db:DB,question:string,day:string,range:Period):Promise<ReadResult|undefined>{
   const s=question.toLowerCase().replace(/[?.!]+$/,'');
-  const daily=/\byesterday\b/.test(s)?shift(day,-1):/\btoday\b/.test(s)?day:undefined;
   const budget=s.match(/^how much of (?:my )?(.+?) budget is left$/);
   if(budget){
     const lines:string[]=[];
@@ -27,19 +27,10 @@ export async function query(db:DB,question:string,day:string):Promise<ReadResult
   }
   if(!/^(show|find|list|search|what|how much)\b/.test(s))return;
   const lines:string[]=[];
-  const term=s.match(/(?:transactions? (?:for|with|containing)|search transactions? for|find) (.+)$/)?.[1];
-  if(/transactions?|^find /.test(s)){
-    const {entries}=await loadActivity(db);
-    for(const e of entries){
-      if(daily&&!e.occurred_at.startsWith(daily))continue;
-      if(term&&![e.description,e.category_name,e.notes,e.payment_method].join(' ').toLowerCase().includes(term))continue;
-      lines.push([e.occurred_at.slice(0,10),e.personal_label||e.card_kind||e.commitment_name||e.type,e.description,
-        rupees(e.amount_paise),e.account_name,e.id].join(' · '));
-      if(lines.length===5)break;
-    }
-  }else if(/transfers?/.test(s)){
+  if(/transactions?|^find /.test(s))return listing(db,s,range);
+  if(/transfers?/.test(s)){
     for(const r of await getAccountTransfers(db)){
-      if(daily&&!r.occurred_at.startsWith(daily))continue;
+      if(r.occurred_at<range.from||r.occurred_at>=until(range))continue;
       lines.push([r.occurred_at.slice(0,10),r.source_account_name+' → '+r.destination_account_name,rupees(r.amount_paise),r.status,r.id].join(' · '));
       if(lines.length===5)break;
     }

@@ -8,10 +8,11 @@ export type Session = { current:number; threads:Thread[] };
 export function empty(id=1):Session {
   return {current:id,threads:[{id,turns:[]}]};
 }
-export type Event = {type:'new'} | {type:'delete'} | {type:'select';id:number} | {type:'answer';turn:Turn};
+export type Event = {type:'erase'} | {type:'new'} | {type:'delete'} | {type:'select';id:number} | {type:'answer';turn:Turn};
 export function update(state:Session,event:Event):Session {
   const {threads,current}=state;
   switch(event.type){
+    case 'erase':return empty();
     case 'new': {
       if(threads.length>=5) return state;
       const id=threads[0].id+1;

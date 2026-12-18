@@ -18,7 +18,23 @@ export type Kind=keyof typeof actions;
 export const fields=['amount','date','account','destination','category','description','method','note',
   'name','record','interest','card','budget','override','due'] as const;
 export type Field=typeof fields[number];
-export type Draft={kind:Kind; find?:string; on?:string; filter?:'income'|'expense'} & Partial<Record<Field,string>>;
+export type Draft={kind:Kind; find?:string; on?:string; creditPurchase?:boolean; mixed?:boolean; filter?:'income'|'expense'} & Partial<Record<Field,string>>;
+
+// Reject currency before extracting numeric substrings, including on follow-up turns.
+export function foreignCurrency(text:string){
+  const clean=text.normalize('NFKC').replaceAll('₹','');
+  return /[$¢£¤¥֏؋৳฿៛\u20a0-\u20cf﷼]|(?:^|[^a-z])(?:usd|eur|gbp|aud|cad|nzd|aed|jpy|cny|chf|hkd|sgd|sar|qar|omr|kwd|bhd|myr|krw|pkr|npr|lkr|bdt|thb|idr|php|vnd|rub|brl|mxn|zar|dkk|sek|nok|twd|kes|ngn|ils|pln|usdt|btc|eth|dollars?|bucks usd|euros?|pounds?|sterling|yen|yuan|dirhams?|riyals?|rials?|dinars?|pesos?|francs?|taka|baht|won|bitcoins?|cents?)(?![a-z])/iu.test(clean);
+}
+export function cardIntent(s:string){
+  if(!/\bcard\b/i.test(s)||!/^(i )?(pay|paid|spent|bought|made|record|settle|refund|received|purchased|charged|add)\b/i.test(s))return;
+  if(/\bstatement\b/i.test(s))return;
+  const refund=/\brefund(?:ed)?\b/i.test(s);
+  const purchase=/\b(purchase|bought|spent|purchased|charged)\b|\b(?:with|using|via) (?:my |a )?(?:credit )?card\b/i.test(s);
+  const settlement=/\b(bill|settle|settlement|towards?|dues?|pay off|paid off)\b/i.test(s);
+  if(refund)return settlement?'ambiguous':'refund';
+  if(purchase&&settlement)return 'ambiguous';
+  return purchase?'purchase':settlement?'settle':'ambiguous';
+}
 
 export function amount(raw='') {
   const s=raw.trim().replace(/^(?:₹|rs\.?|inr)\s*/i,'');
@@ -37,6 +53,7 @@ const money=/((?:₹|rs\.?|inr)?\s*\d[\d,]*(?:\.\d+)?)/gi;
 const dateWords=/\b(?:today|yesterday|on \d{4}-\d\d-\d\d|\d{4}-\d\d-\d\d)\b/gi;
 
 export function parseCommand(input:string,day:string,previousCategory?:string):Draft|undefined {
+  if(foreignCurrency(input))return;
   let text=interpret(normalize(input),day).text;
   if(!text || /[?;]|\b(if|maybe|not|never|hypothetically|suppose|pretend|unless|considering|tomorrow|next|last month|last week|could|would|might|should|please don't|or|and|instead|hypothetical|plan to)\b/i.test(text)) return;
   const note=text.match(/\s+note:\s*(.+)$/i);
@@ -82,18 +99,25 @@ export function parseCommand(input:string,day:string,previousCategory?:string):D
   if(/^(i )?(received|paid)\b.*interest/i.test(text)&&!/\b(lent|borrowed|from|to)\b/i.test(text))return;
   if(/^(i )?(?:paid|received)\b.*\b(?:to|from)\b/i.test(text)&&!/\b(?:card|emi|interest|salary|paid back)\b/i.test(text))return;
   const returned=text.match(/^(.+?) (?:returned|repaid|paid back)\s+/i);
-  if(returned && !/^i$/i.test(returned[1]))return make('collect',{name:returned[1]});
+  if(returned && !/^i$/i.test(returned[1]))return make('collect',{name:returned[1],mixed:/\bincluding interest\b/i.test(text)});
   if(/^(i )?(borrowed|borrow|lent|lend|repay|repaid|paid back|collected|collect)\b/i.test(text) ||
      /^(i )?(received|paid)\b.*interest/i.test(text)){
     const kind=/^(i )?borrow/i.test(text)?'borrow':/\b(lend|lent)\b/i.test(text)&&!/interest/i.test(text)?'lend':
       /collec|received/i.test(text)?'collect':'repay';
-    const name=text.match(/\b(?:from|to) (.+)$/i)?.[1]??text.match(/^(?:i )?(?:lent|repaid|paid back) ([a-z ]+?)\s*(?:₹|\d)/i)?.[1];
-    return make(kind,{name:/lent money/i.test(name??'')?undefined:name,interest:/interest/i.test(text)?value:undefined});
+    const mixed=/\b(?:including|includes?|with|plus|and|incl\.?|inclusive of)\s+(?:the )?interest\b/i.test(text);
+    const name=text.replace(/\s+(?:including|includes?|with|plus|incl\.?|inclusive of)\s+(?:the )?interest\b/i,'').match(/\b(?:from|to) (.+)$/i)?.[1]??text.match(/^(?:i )?(?:lent|repaid|paid back) ([a-z ]+?)\s*(?:₹|\d)/i)?.[1];
+    return make(kind,{name:/lent money/i.test(name??'')?undefined:name,mixed,interest:!mixed&&/\binterest\b/i.test(text)&&(/\binterest only\b|\bonly interest\b|^(i )?(paid|received)\b.*\binterest (from|to)\b/i.test(text))?value:undefined});
   }
   if(/^(i )?(pay|paid|record)\b.*\bemi\b/i.test(text))
     return make('emi',{name:tail(text.replace(/^(i )?\w+\s+/i,'').replace(/\bemi\b/i,''))});
-  if(/^(i )?(pay|paid|settle|refund)\b.*\bcard\b/i.test(text))
-    return make(/refund/i.test(text)?'refund':'settle',{account:account?.[1]});
+  const intent=cardIntent(text);
+  if(intent==='ambiguous')return;
+  if(intent==='purchase'){
+    const desc=tail(text.replace(/^(?:i )?(?:paid|spent|bought|made|record|purchased|charged|add)\b/i,'')
+      .replace(/\b(?:using|with|via|credit|card|purchase)\b/ig,''));
+    return make('expense',{creditPurchase:true,description:desc||undefined,category:desc||undefined});
+  }
+  if(intent)return make(intent,{account:account?.[1]});
   if(/\b(loan|card|lent|borrow|borrowed|repayment|interest|emi|transfer|refund|settlement|returned|tomorrow|debt)\b/i.test(text))return;
   const base=account?text.slice(0,account.index):text;
   const income=/^(i )?(received|earned)\b|^add\b.*\b(salary|income|received)\b/i.test(base);
@@ -108,6 +132,9 @@ export function parseCommand(input:string,day:string,previousCategory?:string):D
 
 export function patch(text:string,day:string):Partial<Draft>|undefined {
   const s=relativeDates(normalize(text),day).replace(/^actually[, ]+/i,'').replace(/^(make|change) the previous one/i,'$1 it');
+  const correction=s.match(/^(?:(?:make|change|set) (?:the )?amount(?: to)?|(?:it was|that was))\s+(.+)$/i);
+  if(correction&&amount(correction[1]))return {amount:correction[1]};
+  if(/^actually[ ,]+/i.test(text)&&amount(s))return {amount:s};
   const key=fields.find(f=>s.toLowerCase().startsWith(f+':'));
   if(key){
     const value=text.slice(key.length+1).trim();

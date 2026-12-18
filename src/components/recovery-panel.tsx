@@ -1,3 +1,5 @@
+import * as chatStore from '../intelligence/chat-store';
+import { withClearedHistory } from '../intelligence/history';
 import Constants from 'expo-constants';
 import { openDatabaseAsync, useSQLiteContext, type SQLiteDatabase } from 'expo-sqlite';
 import { useFocusEffect } from 'expo-router';
@@ -105,10 +107,10 @@ export function RecoveryPanel() {
     {preview ? <>
       <Text selectable style={ui.body}>{preview.name} · {preview.created} · app {preview.version} · schema v{preview.schema}</Text>
       <Text style={ui.body}>{preview.accounts} accounts · {preview.transactions} transactions · {preview.transfers} transfers</Text>
-      <Text accessibilityRole="alert" style={ui.error}>Restore replaces all current records and settings, including changes since this backup. Save your current data first. This cannot be undone.</Text>
+      <Text accessibilityRole="alert" style={ui.error}>Restore replaces all current records and settings, including changes since this backup. Saved AI chats are erased before replacement, even if restore fails. Save your current data first. This cannot be undone.</Text>
       <Action light label="Cancel" onPress={() => { setPreview(undefined); setNotice('Restore canceled.'); }} />
       <Action destructive disabled={busy} label="Replace all data" onPress={() => run(async mark => {
-        await isolated(scratch => restoreBackup(db,preview.text,scratch,preview.digest,mark));
+        await withClearedHistory(chatStore,()=>isolated(scratch => restoreBackup(db,preview.text,scratch,preview.digest,mark)));
         reset();
       },true)} />
     </> : <>

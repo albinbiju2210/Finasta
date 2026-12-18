@@ -16,10 +16,10 @@ export function validatePeriod(input:Period, today:string):Period {
 export function previous({from,to}:Period):Period {
   return {from:shift(from,-1-(Date.parse(to)-Date.parse(from))/ms),to:shift(from,-1)};
 }
-export const windows = ['Month to date','Last month','Last 30 days'] as const;
+export const windows = ['Month to date','Last month','Last 7 days','Last 30 days'] as const;
 export function windowFor(day:string, name:typeof windows[number]):Period {
   const first=day.slice(0,8)+'01';
   const last=shift(first,-1);
   if(name==='Last month') return {from:last.slice(0,8)+'01',to:last};
-  return {from:name==='Last 30 days'?shift(day,-29):first,to:day};
+  return {from:name==='Last 7 days'?shift(day,-6):name==='Last 30 days'?shift(day,-29):first,to:day};
 }

@@ -12,7 +12,7 @@ import { questions } from '@/intelligence/context';
 import { empty, update, type Turn } from '@/intelligence/conversation';
 import type { Insight } from '@/intelligence/insights';
 import { readHistory,storeHistory } from '@/intelligence/chat-store';
-import { recover,snapshot } from '@/intelligence/history';
+import { eraseHistory,recover,snapshot } from '@/intelligence/history';
 import { windows } from '@/intelligence/period';
 
 const sources = {flow:'Analytics',accounts:'Accounts',personal:'Debts & Receivables',
@@ -124,10 +124,10 @@ export default function AssistantScreen(){
       <FinancialSummaryCard>
         <Text style={ui.heading}>Ask or record</Text>
         <Text style={ui.meta}>Offline · Review before saving{!cloud.available?' · Cloud chat not connected':''}</Text>
-        <Text style={ui.body}>Try “Spent 300 on food”. Report dates below don’t change posting dates.</Text>
-        <View style={ui.row}>{windows.map(w=><GlassChoice key={w} disabled={busy}
+        <Text style={ui.body}>INR only. Report dates filter history, not new postings.</Text>
+        <View style={ui.row}>{windows.map(w=><GlassChoice key={w} disabled={busy||!!proposal}
           selected={period===w} label={w} onPress={()=>{
-            if(w!==period){setBusy(true);fail(false);setPreview([]);select(w);}
+            if(w!==period){abandon();setBusy(true);fail(false);setPreview([]);select(w);}
           }}/>)}</View>
         <GlassInput accessibilityLabel="Question or instruction" placeholder={proposal?.missing?'Enter '+proposal.missing:'Ask or prepare an action'}
           maxLength={180} value={draft} editable={!busy} onChangeText={edit}
@@ -147,9 +147,10 @@ export default function AssistantScreen(){
       </GlassCard>}
       {manage && <GlassCard>
         <Text style={ui.heading}>Local chats</Text>
-        <Text style={ui.meta}>Five chats · ten exchanges each. Optional history includes financial details in local app or browser storage, without extra encryption. No active proposals are restored.</Text>
+        <Text style={ui.meta}>Five chats · ten exchanges each. Optional history includes financial details in local app or browser storage, without extra encryption. Changing retention clears all open chats. Only new messages are kept after enabling. Restoring a backup clears saved chats.</Text>
         <Action light disabled={busy} label={retain||storageError?'Turn off and erase history':'Keep history on this device'} onPress={()=>{
-          try{if(retain||storageError){storeHistory(null);keep(false);}else keep(true);warn(false);}catch{warn(true);}
+          try{if(retain||storageError){eraseHistory({readHistory,storeHistory});
+              abandon();dispatch({type:'erase'});keep(false);edit('');expand(false);askDelete(false);}else {abandon();dispatch({type:'erase'});keep(true);edit('');expand(false);}warn(false);}catch{warn(true);}
         }}/>
         {session.threads.map(t=><GlassChoice key={t.id} selected={session.current===t.id}
           label={'Chat '+t.id+' · '+(t.turns[0]?.question.slice(0,26)??'Empty')}
