@@ -37,10 +37,15 @@ export function Lens({ layer = 'control' }: { layer?: LiquidLayer }) {
   }
   const canBlur = !reduced && (Platform.OS === 'ios' ||
     (Platform.OS === 'android' && Number(Platform.Version) >= 31 && !!target));
+  // Android's blur can return a much darker sample than the light dot field.
+  // Composite a diffuse white film over that sample before the highlights.
+  const surface = Platform.OS === 'android' && canBlur
+    ? layer === 'segment' ? 'rgba(255,255,255,0.97)' : 'rgba(255,255,255,0.90)'
+    : canBlur ? tint : layer === 'segment' ? liquid.reflection : liquid.fallback;
   return <View pointerEvents="none" style={shape}>
     {canBlur && <BlurView style={StyleSheet.absoluteFill} tint="light" intensity={blur * 5}
       blurTarget={target} blurMethod="dimezisBlurViewSdk31Plus" />}
-    <View style={[styles.film, layer === 'segment' && styles.segment, { borderRadius: radius, backgroundColor: canBlur ? tint : layer === 'segment' ? liquid.reflection : liquid.fallback }]} />
+    <View style={[styles.film, layer === 'segment' && styles.segment, { borderRadius: radius, backgroundColor: surface }]} />
   </View>;
 }
 
