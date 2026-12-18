@@ -7,6 +7,7 @@ import { SymbolView } from 'expo-symbols';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 const tools = [
+  { title: 'FINASTA AI', caption: 'Ask about your finances offline', href: '/assistant', icon: 'auto_awesome', sf: 'sparkles' },
   { title: 'Analytics', caption: 'Review income and spending trends', href: '/analytics', icon: 'show_chart', sf: 'chart.xyaxis.line' },
   { title: 'Savings', caption: 'Track goals and contributions', href: '/savings', icon: 'savings', sf: 'target' },
   { title: 'Debts & Receivables', caption: 'Track personal borrowing and lending', href: '/debts', icon: 'people', sf: 'person.2' },
