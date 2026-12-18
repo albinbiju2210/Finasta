@@ -7,6 +7,7 @@ import { FinancialSummaryCard, GlassCard, GlassChoice, GlassInput, GlassScreen }
 import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { palette } from '@/constants/theme';
 import { cloud, localAssistant, type WindowName } from '@/intelligence/assistant';
+import { createSession, type Proposal } from '@/intelligence/session';
 import { questions } from '@/intelligence/context';
 import { empty, update, type Turn } from '@/intelligence/conversation';
 import type { Insight } from '@/intelligence/insights';
@@ -34,8 +35,8 @@ function Answer({turn}:{turn:Turn}) {
     <Text style={ui.meta}>You · {stamp(turn.asked)}</Text>
     <Text style={ui.heading}>{turn.question}</Text>
     <Text style={ui.meta}>FINASTA · Local · {stamp(turn.answered)}</Text>
-    {turn.response?<Cards items={turn.response}/>:<GlassCard>
-      <Text style={ui.body}>I can only answer the supported summaries below. Choose a question or try “spending”. I can’t change records.</Text>
+    {turn.message?<GlassCard><Text accessibilityLiveRegion="polite" style={ui.body}>{turn.message}</Text></GlassCard>:turn.response?<Cards items={turn.response}/>:<GlassCard>
+      <Text style={ui.body}>I can only answer the supported summaries below. Choose a question or try “spending”. No action was taken.</Text>
     </GlassCard>}
   </View>;
 }
@@ -44,6 +45,11 @@ export default function AssistantScreen(){
   const db=useSQLiteContext();
   const assistant=useMemo(()=>localAssistant(db),[db]);
   const router=useRouter();
+  const engine=useMemo(()=>createSession(db),[db]);
+  const [proposal,review]=useState<Proposal>();
+
+  useEffect(()=>()=>engine.reset(),[engine]);
+  function abandon(){engine.reset();review(undefined);}
   const [session,dispatch]=useReducer(update,empty());
   const [draft,edit]=useState('');
   const [period,select]=useState<WindowName>('Month to date');
@@ -53,6 +59,7 @@ export default function AssistantScreen(){
   const [preview,setPreview]=useState<Insight[]>([]);
   const [manage,show]=useState(false);
   const [older,expand]=useState(false);
+  const [help,showHelp]=useState(false);
   const scroll=useRef<React.ComponentRef<typeof ScrollView>>(null);
   const lock=useRef(false);
   const thread=session.threads.find(t=>t.id===session.current)!;
@@ -69,7 +76,7 @@ export default function AssistantScreen(){
     return ()=>{active=false;};
   },[assistant,period]);
 
-  async function send(text:string){
+  async function send(text:string,expected?:string,label?:string){
     const question=text.trim();
     if(!question || lock.current) return;
     lock.current=true;
@@ -78,12 +85,17 @@ export default function AssistantScreen(){
     setBusy(true);
     fail(false);
     expand(false);
-    show(false);
+    show(false);showHelp(false);
     askDelete(false);
     scroll.current?.scrollTo({y:0});
     try {
-      const response=await assistant.answer(question,period);
-      dispatch({type:'answer',turn:{question,asked,response,answered:Date.now()}});
+      const reply=await engine.send(question,period,expected);
+      review(reply.proposal);
+      dispatch({type:'answer',turn:{question:label??question,asked,message:reply.message,response:reply.response??null,answered:Date.now()}});
+      if(reply.reference){
+        setPreview([]);
+        try{setPreview(await assistant.answer(questions.summary,period)??[]);}catch{fail(true);}
+      }
       edit('');
     } catch { fail(true); edit(question); }
     finally { lock.current=false; setBusy(false); }
@@ -95,43 +107,65 @@ export default function AssistantScreen(){
         <GlassChoice label="‹ Back" selected={false} onPress={()=>router.canGoBack()?router.back():router.replace('/')}/>
       </PageHeader>
       <FinancialSummaryCard>
-        <Text style={ui.heading}>Ask about your money</Text>
-        <Text style={ui.meta}>Local summaries · Read only{!cloud.available?' · Cloud chat not connected':''}</Text>
-        <Text style={ui.body}>Choose a period for income and spending. Balances and obligations are current. Ask again after changing dates.</Text>
+        <Text style={ui.heading}>Ask or record</Text>
+        <Text style={ui.meta}>Offline · Review before saving{!cloud.available?' · Cloud chat not connected':''}</Text>
+        <Text style={ui.body}>Try “Spent 300 on food”. Report dates below don’t change posting dates.</Text>
         <View style={ui.row}>{windows.map(w=><GlassChoice key={w} disabled={busy}
           selected={period===w} label={w} onPress={()=>{
             if(w!==period){setBusy(true);fail(false);setPreview([]);select(w);}
           }}/>)}</View>
-        <GlassInput accessibilityLabel="Financial question" placeholder="Try “How much did I spend?”"
+        <GlassInput accessibilityLabel="Question or instruction" placeholder={proposal?.missing?'Enter '+proposal.missing:'Ask or prepare an action'}
           maxLength={180} value={draft} editable={!busy} onChangeText={edit}
           autoCorrect={false} returnKeyType="send" onSubmitEditing={()=>void send(draft)}/>
         <View style={ui.row}>
-          <Action label="Ask" disabled={busy||!draft.trim()} onPress={()=>void send(draft)}/>
-          <Action light label="Chats" disabled={busy} onPress={()=>{show(!manage);askDelete(false);}}/>
+          <Action label="Send" disabled={busy||!draft.trim()} onPress={()=>void send(draft)}/>
+          <Action light label="Examples" disabled={busy} onPress={()=>showHelp(!help)}/>
+          <Action light label="Chats" disabled={busy||!!proposal} onPress={()=>{show(!manage);askDelete(false);}}/>
         </View>
       </FinancialSummaryCard>
+      {help && <GlassCard>
+        <Text style={ui.heading}>Things to try</Text>
+        <Text style={ui.body}>{['Show my last five transactions','Add 1500 salary received','Change yesterday’s fuel expense to 350',
+          'Transfer 500 from Bank to Cash','Set my food budget to 4000','Create a savings goal of 25000','Add 500 to emergency savings',
+          'I paid 4356 for my bike EMI','I borrowed 2000 from Joshua','Sarath returned 255','I paid 1000 towards my credit card'].join('\n')}</Text>
+        <Text style={ui.meta}>Use your own names. New postings default to today. Review every detail. Recording a payment here never sends money.</Text>
+      </GlassCard>}
       {manage && <GlassCard>
         <Text style={ui.heading}>Session chats</Text>
         <Text style={ui.meta}>Up to five chats, ten exchanges each. Leaving this screen clears them.</Text>
         {session.threads.map(t=><GlassChoice key={t.id} selected={session.current===t.id}
           label={'Chat '+t.id+' · '+(t.turns[0]?.question.slice(0,26)??'Empty')}
-          onPress={()=>{dispatch({type:'select',id:t.id});show(false);edit('');expand(false);}}/>)}
+          onPress={()=>{abandon();dispatch({type:'select',id:t.id});show(false);edit('');expand(false);}}/>)}
         <View style={ui.row}>
           <Action label="New chat" disabled={session.threads.length>=5}
-            onPress={()=>{dispatch({type:'new'});show(false);edit('');expand(false);}}/>
+            onPress={()=>{abandon();dispatch({type:'new'});show(false);edit('');expand(false);}}/>
           <Action light destructive label={confirm?'Confirm deletion':'Delete chat'} onPress={()=>{
             if(!confirm) return askDelete(true);
-            dispatch({type:'delete'});askDelete(false);edit('');expand(false);
+            abandon();dispatch({type:'delete'});askDelete(false);edit('');expand(false);
           }}/>
         </View>
       </GlassCard>}
-      {busy && <ActivityIndicator accessibilityLabel="Reading local summaries" color={palette.text}/>}
+      {busy && <ActivityIndicator accessibilityLabel="Processing locally" color={palette.text}/>}
       {failed && <Text accessibilityRole="alert" style={ui.error}>Couldn’t verify local data. Try asking again.</Text>}
       {latest && <Answer turn={latest}/>}
+      {proposal && <GlassCard>
+        <Text style={ui.heading}>{proposal.title} · Not saved</Text>
+        <Text style={ui.meta}>Expires five minutes after starting. Cancel to change chats.</Text>
+        {proposal.lines.map((line,i)=><Text key={i} style={ui.body}>{line}</Text>)}
+        {!!proposal.missing && <Text style={ui.name}>Choose or enter {proposal.missing}</Text>}
+        {proposal.choices.map(c=><Action key={c.value} light label={c.label} disabled={busy}
+          onPress={()=>void send(proposal.missing+': '+c.value,proposal.id,c.label)}/>)}
+        {!!proposal.confirm && <Action label={proposal.confirm} destructive={proposal.level==='C'}
+          disabled={busy||!!draft.trim()} onPress={()=>void send(proposal.confirm!,proposal.id)}/>}
+        <Action label="Cancel" light disabled={busy} onPress={()=>void send('Cancel',proposal.id)}/>
+        <Text style={ui.meta}>Edit a field below or type “Make it 450”. Send changes before confirming.</Text>
+        <View style={ui.row}>{proposal.editable.map(key=><GlassChoice key={key} label={key} selected={false}
+          disabled={busy} onPress={()=>{edit(key+': ');scroll.current?.scrollTo({y:0});}}/>)}</View>
+      </GlassCard>}
       <Text style={ui.heading}>Suggested questions</Text>
       <View style={ui.row}>{Object.values(questions).map(q=>
         <GlassChoice key={q} label={q} selected={false} disabled={busy} onPress={()=>void send(q)}/>)}</View>
-      {!latest && !!preview.length && <><Text style={ui.heading}>Your overview</Text><Cards items={preview}/></>}
+      {(!latest||latest.message?.startsWith('Saved ·')) && !!preview.length && <><Text style={ui.heading}>Your overview</Text><Cards items={preview}/></>}
       {thread.turns.length>1 && <Action light label={older?'Hide earlier messages':'Earlier messages'} onPress={()=>expand(!older)}/>}
       {older && thread.turns.slice(1).map(t=><Answer key={t.asked} turn={t}/>)}
       <Text style={ui.meta}>Answers are snapshots. Ask again for updated figures. Chats are cleared when you leave.</Text>
