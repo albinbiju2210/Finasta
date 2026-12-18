@@ -1,9 +1,11 @@
+import { personalEnabled } from './report-source';
+import { checkEntry, recordEntry } from './journal';
 import { verifyPostedBalances } from './account-balances';
 import { requireOpenSpending } from './closed-spending';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 export type UpdateTransactionInput = {
-  transactionId: string;
+  transactionId: string; paymentMethod?:string; notes?:string; reason?:string; revision?:string|null;
   accountId: string;
   categoryId: string;
   type: 'income' | 'expense';
@@ -79,17 +81,18 @@ export async function createTransaction(
     id = await createTransactionId(database);
     const result = await database.runAsync(
       `INSERT INTO transactions
-         (id, account_id, category_id, type, amount_paise, description, occurred_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         (id, account_id, category_id, type, amount_paise, description, occurred_at${personalEnabled(database)?", payment_method":""})
+       VALUES (?, ?, ?, ?, ?, ?, ?${personalEnabled(database)?", ?":""})`,
       id,
       input.accountId,
       input.categoryId,
       input.type,
       input.amountPaise,
       input.description,
-      input.occurredAt
+      input.occurredAt, ...(personalEnabled(database)?[input.paymentMethod||null]:[])
     );
     if (result.changes !== 1) throw new Error('Transaction was not created.');
+    if(personalEnabled(database)) await recordEntry(database,id,input.paymentMethod,input.notes);
     await verifyPostedBalances(database);
   });
   return id;
@@ -105,6 +108,7 @@ export async function updateTransaction(
 ): Promise<void> {
   const input = validateUpdateInput(rawInput);
   await database.withTransactionAsync(async () => {
+    const old=personalEnabled(database)?await checkEntry(database,input.transactionId,input.revision):undefined;
     const existingTransaction = await database.getFirstAsync<{
       account_id: string; loan_start: string | null; occurred_at: string;
     }>(
@@ -149,6 +153,7 @@ export async function updateTransaction(
            amount_paise = ?,
            description = ?,
            occurred_at = ?,
+           ${old?"payment_method = ?,":""}
            updated_at = CURRENT_TIMESTAMP
        WHERE id = ?`,
       input.accountId,
@@ -157,9 +162,11 @@ export async function updateTransaction(
       input.amountPaise,
       input.description,
       input.occurredAt,
+      ...(old?[input.paymentMethod===undefined?old.payment_method:input.paymentMethod||null]:[]),
       input.transactionId
     );
     if (result.changes !== 1) throw new Error('Transaction was not found.');
+    if(old) await recordEntry(database,input.transactionId,input.paymentMethod,input.notes,old,input.reason);
     await verifyPostedBalances(database);
 
     await database.runAsync(

@@ -90,7 +90,7 @@ function Dashboard({ selection, move, view, choose, saved }: {
         <Text accessibilityRole="alert" style={ui.error}>Totals unavailable. Check the amounts and selected period. You can still manage sources.</Text>
         <Action light label="Retry report" onPress={refresh} />
       </>}
-      <Text style={ui.meta}>Estimates never change balances. Recorded income includes unclassified entries and excludes credit accounts. Receipts aren’t linked to plans.</Text>
+      <Text style={ui.meta}>Estimates never change balances. Recorded income includes unclassified entries and excludes credit accounts. Link receipts in plan details.</Text>
       <Action label="+ Add plan" onPress={() => open({ action: 'New plan' })} />
     </FinancialSummaryCard>
     <GlassGroup style={ui.row}>{views.map(key => <GlassChoice key={key} label={key} selected={key === view} onPress={() => choose(key)} />)}</GlassGroup>
@@ -118,17 +118,17 @@ function Dashboard({ selection, move, view, choose, saved }: {
       <Text style={ui.meta}>{key === 'upcoming' ? 'Next estimate per source in this range.' :
         'Latest estimate per source in this range. Overdue amounts are unknown without linked receipts.'}</Text>
       <Pages items={data[key]} empty="No dates in this period." render={({ plan, date, count }) =>
-        <View style={ui.group} key={plan.id}>
+        <View style={ui.group} key={plan.id+date}>
           <Metric label={plan.name} amount={plan.expected_amount_paise} />
           <Text style={ui.meta}>{date} · {count} {count === 1 ? 'occurrence' : 'occurrences'} · Amount per date</Text>
-          <Action light label="View dates" onPress={() => open({ action: 'Details', plan })} />
+          <Action light label="View dates" onPress={() => open({ action: 'Details', plan:rows.find(r=>r.plan.id===plan.id)!.plan })} />
         </View>} />
     </GlassCard>)}
     {view === 'History' && !report && <Text style={ui.error}>History unavailable for this period.</Text>}
     {view === 'History' && report && <>
       <GlassCard>
         <Text style={ui.heading}>Monthly comparison</Text>
-        <Text style={ui.meta}>Past estimates reflect current active plans. Recorded amounts include archived accounts.</Text>
+        <Text style={ui.meta}>Earlier dates use saved plan terms. Recorded amounts include archived accounts.</Text>
         <Pages items={[...report.months].reverse()} empty="No months." render={m => <View key={m.month} style={ui.group}>
           <Text style={ui.name}>{m.month}</Text>
           <Metric label="Estimated" amount={m.expectedPaise} />

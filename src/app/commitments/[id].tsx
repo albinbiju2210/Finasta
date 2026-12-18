@@ -1,3 +1,5 @@
+import { EmiActions } from '@/components/emi-actions';
+import { ChangeHistory } from '@/components/change-history';
 import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -42,7 +44,7 @@ function Schedule({ data }: { data: Detail }) {
   </GlassCard>;
 }
 
-function History({ data }: { data: Detail }) {
+function History({ data,saved }: { data: Detail;saved:(s:string)=>void }) {
   const [limit, setLimit] = useState(8);
   return <GlassCard>
     <Text style={ui.heading}>Payment history</Text>
@@ -62,8 +64,11 @@ function History({ data }: { data: Detail }) {
         <Pair label="Interest" value={money(a.interest_paid_paise)} />
       </View>)}
       {p.unapplied_paise > 0 && <Pair label="Still unapplied" value={money(p.available)} />}
+      <EmiActions data={data} p={p} saved={saved}/>
       {!!p.notes && <Text style={ui.body}>{p.notes}</Text>}
     </View>)}
+    <Text style={ui.meta}>Correct the latest eligible payment first. Older payments without a saved schedule and card payments are protected.</Text>
+    <ChangeHistory revision={data} kind={'emi:'+data.item.id} entry={data.item.id}/>
     {data.payments.length > limit && <Action light label="More payments" onPress={() => setLimit(limit + 8)} />}
   </GlassCard>;
 }
@@ -110,7 +115,7 @@ export default function CommitmentDetailsScreen() {
             Recorded payments and the repayment schedule need review. Check the outstanding balance before paying.
           </Text>}
         </GlassCard>}
-        <History data={data} />
+        <History data={data} saved={s=>{setMessage(s);refresh();}}/>
         {loan && <Schedule data={data} />}
         <GlassCard>
           <Text style={ui.heading}>Commitment details</Text>

@@ -1,3 +1,5 @@
+import { preferredAccount } from '../core/preferences';
+import { checkEntry, logChange } from '../core/journal';
 import { verifyPostedBalances } from '../core/account-balances';
 import { requireOpenSpending } from '../core/closed-spending';
 import { transaction } from '../core/database/ownership';
@@ -10,7 +12,7 @@ import { createTransaction, updateTransaction } from '../core/transaction-servic
 
 export type Kind = 'income' | 'expense';
 export type Category = { id: string; name: string; type: Kind };
-export type Entry = {
+export type Entry = { payment_method?:string; notes?:string; revision?:string|null;
   card_kind?:string; cash_delta?:number;
   personal_label?: string; principal?: number; interest?: number; interest_type?: 'income' | 'expense';
   agreement_id?: string; adjustment?: number;
@@ -50,7 +52,7 @@ export async function loadActivity(db: SQLiteDatabase) {
     getActiveAccounts(db),
     db.getAllAsync<Category>('SELECT id, name, type FROM categories ORDER BY name'),
     db.getAllAsync<Entry>(`
-      SELECT ${personalEnabled(db) ? "(SELECT kind FROM card_events WHERE purchase=t.id) card_kind," : ''} ${movementFields(db)} t.id, t.account_id, t.category_id, t.type, t.amount_paise, t.description, t.occurred_at,
+      SELECT ${personalEnabled(db) ? "t.payment_method, j.id revision,json_extract(j.new_values_json,'$.notes') notes,(SELECT kind FROM card_events WHERE purchase=t.id) card_kind," : ''} ${movementFields(db)} t.id, t.account_id, t.category_id, t.type, t.amount_paise, t.description, t.occurred_at,
         c.name AS category_name, a.name AS account_name, a.archived_at,
         (SELECT COUNT(*) FROM commitment_payments p WHERE p.transaction_id = t.id) AS payment_count,
         (SELECT f.name FROM commitment_payments p JOIN financial_commitments f ON f.id = p.commitment_id
@@ -58,6 +60,7 @@ export async function loadActivity(db: SQLiteDatabase) {
         CASE WHEN t.type = 'expense' THEN ${EXPENSE_AMOUNT_SQL}
              WHEN a.type = 'credit' THEN 0 ELSE t.amount_paise END AS reported_paise
       FROM transactions t ${movementJoin(db)} JOIN accounts a ON a.id = t.account_id
+      ${personalEnabled(db)?"LEFT JOIN change_logs j ON j.rowid=(SELECT rowid FROM change_logs WHERE entity_type='entry' AND entity_id=t.id ORDER BY rowid DESC LIMIT 1)":""}
       LEFT JOIN categories c ON c.id = t.category_id
       ORDER BY t.occurred_at DESC, t.created_at DESC, t.id DESC`),
   ]);
@@ -80,7 +83,7 @@ export async function loadActivity(db: SQLiteDatabase) {
   for (const row of entries) {
     if (row.archived_at) historical.set(row.account_id, row.account_name + ' · archived');
   }
-  return { accounts, categories, entries, historical: Array.from(historical, ([id, name]) => ({ id, name })) };
+  return { preferred:personalEnabled(db)?await preferredAccount(db):'',accounts, categories, entries, historical: Array.from(historical, ([id, name]) => ({ id, name })) };
 }
 export type Activity = Awaited<ReturnType<typeof loadActivity>>;
 
@@ -95,7 +98,7 @@ export function activityView(entries: Entry[], filters: Filters, search: string)
         (filters.type && kind !== filters.type) ||
         (filters.account && row.account_id !== filters.account) ||
         (filters.category !== '' && row.category_id !== filters.category) ||
-        !row.description.toLowerCase().includes(query)) continue;
+        ![row.description,row.notes,row.payment_method].join(' ').toLowerCase().includes(query)) continue;
     const group = days.get(date) ?? [];
     group.push(row);
     days.set(date, group);
@@ -123,7 +126,7 @@ export function parseAmount(value: string) {
   return paise;
 }
 
-type Draft = { type: Kind; amount: string; account: string; category: string; date: string; description: string };
+type Draft = { notes?:string; paymentMethod?:string; reason?:string; type: Kind; amount: string; account: string; category: string; date: string; description: string };
 
 export function validate(draft: Draft, data: Activity, entry?: Entry) {
   const amountPaise = parseAmount(draft.amount);
@@ -140,6 +143,7 @@ export function validate(draft: Draft, data: Activity, entry?: Entry) {
   const category = data.categories.find(c => c.id === draft.category && c.type === draft.type);
   if (!category) return 'Choose a matching category.';
   return {
+    ...(draft.notes===undefined?{}:{notes:draft.notes,paymentMethod:draft.paymentMethod,reason:draft.reason,revision:entry?.revision}),
     accountId: draft.account, categoryId: category.id, amountPaise, type: draft.type,
     description: draft.description.trim() || category.name,
     occurredAt: entry && draft.date === entry.occurred_at.slice(0, 10)
@@ -155,12 +159,17 @@ export async function saveEntry(db: SQLiteDatabase, input: Exclude<ReturnType<ty
   return createTransaction(db, input);
 }
 
-export async function removeEntry(db: SQLiteDatabase, entry: Entry) {
+export async function removeEntry(db: SQLiteDatabase, entry: Entry,expected?:string|null) {
   if (entry.card_kind) throw new Error('Use a card reversal.');
   if (entry.personal_label) throw new Error('Use a personal reversal.');
   if (entry.payment_count) throw new Error('Linked payment cannot be deleted.');
   await transaction(db, async tx => {
     await requireOpenSpending(tx, undefined, entry.id);
+    if(personalEnabled(tx)){
+      const old=await checkEntry(tx,entry.id,expected);
+      if(await tx.getFirstAsync('SELECT id FROM commitment_payments WHERE transaction_id=?',entry.id)) throw Error('Use Commitments.');
+      await logChange(tx,'entry',entry.id,old,null,'Reversed from Activity');
+    }
     const result = await tx.runAsync('DELETE FROM transactions WHERE id = ?', entry.id);
     if (result.changes !== 1) throw new Error('Transaction no longer exists.');
     await verifyPostedBalances(tx);

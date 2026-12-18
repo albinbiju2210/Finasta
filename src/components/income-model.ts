@@ -1,3 +1,4 @@
+import { completed,periods as forecastPeriods } from '../core/plan-revisions';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { archived, listIncomePlans, type IncomePlan, type IncomePlanInput } from '../core/income-plans';
 import { getIncomeReport, getIncomeTargetProgress, occurrenceDates } from '../core/income-reporting';
@@ -38,6 +39,7 @@ export function prepare(value: Draft): IncomePlanInput {
 
 export function status(p: IncomePlan, today: string) {
   if (archived(p)) return 'Archived';
+  if (completed(p)) return 'Completed';
   if (!p.is_active) return 'Inactive';
   return p.end_date && p.end_date < today ? 'Completed' : 'Active';
 }
@@ -63,7 +65,7 @@ export async function incomeDashboard(db: SQLiteDatabase, selection: Selection, 
   const rows = plans.map(plan => ({ plan, state: status(plan, today) }));
   // Keep just the closest dates per source. Full dates are generated on demand.
   const upcoming = [], past = [];
-  for (const { plan } of rows) {
+  for (const plan of await forecastPeriods(db,plans)) {
     if (!plan.is_active) continue;
     const dates = occurrenceDates(plan, from, to);
     const next = dates.findIndex(date => date >= today);

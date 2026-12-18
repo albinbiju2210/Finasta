@@ -34,6 +34,7 @@ export async function checkLegacy(db: DB, expected: 6|7|8) {
   if (expected === 6) {
     await rejectRow(db, 'Reserved transaction ID on v6', "SELECT id FROM transactions WHERE id GLOB 'personal:*'");
   }
+  if(expected===8)await checkWorkflowHistory(db);
   const fk = await db.getFirstAsync<{table:string;rowid:number}>('PRAGMA foreign_key_check');
   if (fk) throw new Error('Foreign key mismatch: '+fk.table+' row '+fk.rowid);
   const check = await db.getFirstAsync<{integrity_check:string}>('PRAGMA integrity_check(1)');
@@ -153,4 +154,62 @@ export async function verifyBacking(db: DB, remember = true) {
   const definitions=await identity(db);
   if (!remember && previous?.definitions!==definitions) throw new Error('Database schema changed. Reopen FINASTA.');
   verified.set(db,{version:value,definitions});
+}
+
+async function checkWorkflowHistory(db:DB){
+  await rejectRow(db,'Invalid change history',`SELECT id FROM change_logs
+    WHERE entity_type IN ('entry','receipt','terms','saving','emi-state','allocation')
+    AND ((new_values_json IS NOT NULL AND json_valid(new_values_json)=0)
+      OR (old_values_json IS NOT NULL AND json_valid(old_values_json)=0))`);
+  await rejectRow(db,'Invalid receipt link',`SELECT j.id FROM change_logs j
+    LEFT JOIN transactions t ON t.id=j.entity_id LEFT JOIN accounts a ON a.id=t.account_id
+    WHERE j.entity_type='receipt' AND j.new_values_json IS NOT NULL
+      AND j.rowid=(SELECT max(rowid) FROM change_logs WHERE entity_type='receipt' AND entity_id=j.entity_id)
+      AND (t.type IS NOT 'income' OR a.type='credit' OR t.amount_paise IS NOT json_extract(j.new_values_json,'$.amount')
+        OR substr(t.occurred_at,1,10) IS NOT json_extract(j.new_values_json,'$.day')
+        OR NOT EXISTS(SELECT 1 FROM income_plans WHERE id=json_extract(j.new_values_json,'$.plan'))
+        OR NOT EXISTS(SELECT 1 FROM change_logs WHERE entity_type='entry' AND entity_id=t.id AND action='created')
+        OR EXISTS(SELECT 1 FROM personal_operations WHERE transaction_id=t.id))`);
+  await rejectRow(db,'Invalid forecast history',`SELECT id FROM change_logs WHERE entity_type='terms' AND (
+    json_extract(old_values_json,'$.id') IS NOT entity_id
+    OR json_type(old_values_json,'$.expected_amount_paise') IS NOT 'integer'
+    OR date(json_extract(new_values_json,'$.day'),'+0 days') IS NULL
+    OR NOT EXISTS(SELECT 1 FROM income_plans WHERE id=entity_id))`);
+
+  // Replay only goals with corrections. Base rows remain unchanged.
+  const events=await db.getAllAsync<{id:string;entity_id:string;new_values_json:string;old_values_json:string|null}>(
+    "SELECT id,entity_id,new_values_json,old_values_json FROM change_logs WHERE entity_type='saving' ORDER BY rowid");
+  if(!events.length)return;
+  const rows=await db.getAllAsync<{id:string;goal_id:string;amount_paise:number;contributed_at:string}>(
+    "SELECT id,goal_id,amount_paise,contributed_at FROM savings_contributions WHERE goal_id IN (SELECT entity_id FROM change_logs WHERE entity_type='saving')");
+  const goals=await db.getAllAsync<{id:string}>('SELECT id FROM savings_goals');
+  const balances=new Map(goals.map(g=>[g.id,new Map<string,number>()]));
+  const active=new Map(rows.map(r=>[r.id,r]));
+  for(const event of events){
+    const next=JSON.parse(event.new_values_json);
+    const old=event.old_values_json&&JSON.parse(event.old_values_json);
+    const prior=active.get(next.original);
+    const amount=next.amount_paise;
+    if(!balances.has(event.entity_id)||next.id!==event.id||!Number.isSafeInteger(amount)||
+      !Number.isSafeInteger(next.delta)||amount-(prior?.amount_paise??0)!==next.delta||
+      (prior?(prior.id!==old?.id||prior.goal_id!==event.entity_id||old.amount_paise!==prior.amount_paise||
+        (next.reversed?amount!==0:Math.sign(amount)!==Math.sign(prior.amount_paise))):
+        (old||next.original!==next.id||amount>=0||next.reversed)))throw Error('Invalid savings correction.');
+    if(next.reversed)active.delete(next.original);
+    else active.set(next.original,{...next,goal_id:event.entity_id});
+  }
+  for(const r of active.values()){
+    const days=balances.get(r.goal_id)!;
+    const day=r.contributed_at.slice(0,10);
+    const value=(days.get(day)??0)+r.amount_paise;
+    if(!Number.isSafeInteger(value))throw Error('Invalid savings amount.');
+    days.set(day,value);
+  }
+  for(const days of balances.values()){
+    let total=0;
+    for(const day of [...days.keys()].sort()){
+      total+=days.get(day)!;
+      if(!Number.isSafeInteger(total)||total<0)throw Error('Invalid savings balance.');
+    }
+  }
 }

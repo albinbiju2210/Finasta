@@ -1,10 +1,12 @@
+import { revisePlan, receipts, linkReceipt, periods as forecastPeriods, type Command, type Receipt } from '../core/plan-revisions';
+import { useAccountRead , Action, money, ui } from './account-ui';
+import { useCallback } from 'react';
 import { GlassGroup } from '@/components/glass-motion';
 import { useRef, useState, type ReactNode } from 'react';
 import { Text, View } from 'react-native';
 import { useSQLiteContext } from 'expo-sqlite';
-import { archivePlan, archived, createIncomePlan, setIncomePlanActive, updateIncomePlan, type IncomePlan } from '@/core/income-plans';
+import { archived, createIncomePlan, type IncomePlan } from '@/core/income-plans';
 import { createIncomeTarget, occurrenceDates } from '@/core/income-reporting';
-import { Action, money, ui } from './account-ui';
 import { Sheet } from './budget-sheet';
 import { GlassChoice, GlassInput } from './glass';
 import { cycles, draft, frequency, periods, prepare, sources, status } from './income-model';
@@ -27,7 +29,7 @@ export function Pages<T>({ items, render, empty }: {
 }
 
 export type Mode = { action: 'New plan' | 'New target' } | { action: 'Details'; plan: IncomePlan };
-type Command = 'Activate' | 'Deactivate' | 'Archive' | 'Restore';
+
 export function IncomeSheet({ mode, close, saved, today, from, to }: {
   mode: Mode; close: () => void; saved: (message: string) => void; today: string; from: string; to: string;
 }) {
@@ -48,15 +50,14 @@ export function IncomeSheet({ mode, close, saved, today, from, to }: {
       warn('');
       try {
         if (plan && command) {
-          if (command === 'Archive' || command === 'Restore') await archivePlan(db, plan, command === 'Archive');
-          else await setIncomePlanActive(db, plan.id, command === 'Activate');
-          saved(command === 'Restore' ? 'Restored to inactive plans.' : 'Plan ' + command.toLowerCase() + 'd.');
+          await revisePlan(db,plan,command);
+          saved('Plan updated. Earlier dates are preserved.');
           return;
         }
         const input = prepare(form);
         if (target) await createIncomeTarget(db, { name: input.name, targetAmountPaise: input.expectedAmountPaise,
           startDate: input.startDate, endDate: input.endDate, periodType: period });
-        else if (plan) await updateIncomePlan(db, plan.id, input);
+        else if (plan) await revisePlan(db,plan,input);
         else await createIncomePlan(db, input);
         saved(target ? 'Income target saved.' : 'Plan saved. Account balances are unchanged.');
       } catch (cause) {
@@ -86,8 +87,8 @@ export function IncomeSheet({ mode, close, saved, today, from, to }: {
     {command && plan ? <>
       <Text style={ui.heading}>{plan.name}</Text>
       <Text style={ui.body}>{command === 'Restore' ? 'Restore as inactive. Activate separately to include this plan in forecasts.' :
-        command === 'Activate' ? 'Include this schedule in current and historical estimates?' :
-          'Exclude this schedule from current and historical estimates? Recorded income stays unchanged.'}</Text>
+        command === 'Activate' ? 'Resume estimates from today?' :
+          'Stop estimates from today? Earlier dates and recorded income stay unchanged.'}</Text>
     </> : editing ? <>
       {field('name', target ? 'Target name' : 'Source name', target ? 'Monthly goal' : 'Salary or client name')}
       {field('amount', target ? 'Target amount (₹)' : 'Expected amount (₹)', '0.00')}
@@ -110,24 +111,56 @@ export function IncomeSheet({ mode, close, saved, today, from, to }: {
           selected={form.source === source} onPress={() => set({ ...form, source })} />)}</GlassGroup>
         {field('description', 'Description / notes', 'Optional')}
       </>}
-      {plan && <Text style={ui.meta}>Changes also affect past estimates. Recorded transactions stay unchanged.</Text>}
+      {plan && <Text style={ui.meta}>Schedule changes take effect today. Recorded transactions stay unchanged.</Text>}
     </> : plan && <>
       <Text style={ui.heading}>{plan.name}</Text>
       <Text style={ui.name}>{money(plan.expected_amount_paise)} · {frequency(plan)}</Text>
       <Text style={ui.body}>{plan.income_type} · {status(plan, today)}</Text>
       <Text style={ui.meta}>{plan.start_date}{one ? '' : ' – ' + (plan.end_date ?? 'ongoing')}</Text>
       {!!plan.description && <Text style={ui.body}>{plan.description}</Text>}
-      <Text style={ui.name}>Estimated dates</Text>
-      <Text style={ui.meta}>{from} – {to} · Receipts cannot be verified per plan.</Text>
-      <Pages items={plan.is_active ? occurrenceDates(plan, from, to) : []}
-        empty={irregular ? 'Irregular income has no forecast.' : 'No estimates in this period.'}
-        render={date => <Text key={date} style={ui.body}>{date} · {money(plan.expected_amount_paise)}</Text>} />
+      <ReceiptPanel plan={plan} from={from} to={to}/>
       {archived(plan) ? <Action label="Restore plan" onPress={() => confirm('Restore')} /> : <>
         <Action label="Edit plan" onPress={() => edit(true)} />
         <Action light label={plan.is_active ? 'Deactivate plan' : 'Activate plan'}
           onPress={() => confirm(plan.is_active ? 'Deactivate' : 'Activate')} />
-        <Action light label="Archive plan" onPress={() => confirm('Archive')} />
+        {!!plan.is_active&&<Action light label="Complete plan" onPress={()=>confirm('Complete')}/>}
+        <Action light label="Archive plan"  onPress={() => confirm('Archive')} />
       </>}
     </>}
   </Sheet>;
+}
+
+function ReceiptPanel({plan,from,to}:{plan:IncomePlan;from:string;to:string}){
+  const db=useSQLiteContext();
+  const [picked,pick]=useState<Receipt>();
+  const [error,warn]=useState('');
+  const lock=useRef(false);
+  const {data,failed,refresh}=useAccountRead(useCallback(async()=>{
+    const dates=(await forecastPeriods(db,[plan])).filter(p=>p.id===plan.id).flatMap(p=>
+      occurrenceDates(p,from,to).map(date=>({date,amount:p.expected_amount_paise})));
+    return {dates,...await receipts(db,plan.id,from,to)};
+  },[db,plan,from,to]));
+  if(failed)return <Action light label="Retry plan details" onPress={refresh}/>;
+  if(!data)return <Text style={ui.meta}>Loading dates…</Text>;
+  return <>
+    <Text style={ui.name}>Estimates · {from} – {to}</Text>
+    <Pages items={data.dates} empty="No estimates in this period."
+      render={r=><Text key={r.date} style={ui.body}>{r.date} · {money(r.amount)}</Text>}/>
+    <Text style={ui.heading}>Linked income · {money(data.total)}</Text>
+    <Text style={ui.meta}>By receipt date. Link one or more new ordinary income entries. Each belongs to one plan. Linking never changes your balance.</Text>
+    {!!error&&<Text style={ui.error}>{error}</Text>}
+    {picked?<View style={ui.group}>
+      <Text style={ui.body}>{picked.description} · {money(picked.amount_paise)} · {picked.day}</Text>
+      <Action label={picked.plan?'Confirm unlink':'Confirm genuine income'} onPress={()=>void submitOnce(lock,async()=>{
+        try{await linkReceipt(db,plan.id,picked,!!picked.plan);warn('');refresh();}
+        catch{warn('Could not change this link. Refresh the plan.');}finally{pick(undefined);}
+      })}/>
+      <Action light label="Cancel" onPress={()=>pick(undefined)}/>
+    </View>:<Pages items={data.rows.filter(r=>r.plan||(!archived(plan)&&r.day>=plan.start_date))}
+      empty="No eligible receipts in this period." render={r=><View key={r.id} style={ui.group}>
+        <Text style={ui.body}>{r.description} · {money(r.amount_paise)}</Text>
+        <Text style={ui.meta}>{r.day} · {r.account}</Text>
+        <Action light label={r.plan?'Unlink receipt':'Link receipt'} onPress={()=>pick(r)}/>
+      </View>}/>}
+  </>;
 }

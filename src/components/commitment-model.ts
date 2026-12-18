@@ -199,7 +199,17 @@ export async function details(db: SQLiteDatabase, id: string) {
   });
   const next = schedule.find(row => !row.complete);
   const open = schedule.filter(row => !row.complete).length;
-  return { item, payments, conflict, schedule, next, open, manualCount: manual.length,
+  const latest=await db.getFirstAsync<{id:string}>(`SELECT p.id FROM commitment_payments p
+    JOIN transactions t ON p.transaction_id=t.id JOIN accounts a ON t.account_id=a.id
+    WHERE p.commitment_id=? AND a.type!='credit' AND
+    p.rowid=(SELECT max(rowid) FROM commitment_payments WHERE commitment_id=?) AND
+    EXISTS(SELECT 1 FROM change_logs WHERE entity_type='emi-state' AND entity_id=p.id)`,id,id);
+  const undo=await db.getFirstAsync<{id:string;payment_id:string;amount_paise:number;principal_paid_paise:number}>(`
+    SELECT a.* FROM commitment_payment_allocations a JOIN commitment_payments p ON a.payment_id=p.id
+    WHERE p.commitment_id=? AND EXISTS(SELECT 1 FROM change_logs WHERE entity_type='allocation'
+      AND entity_id=p.commitment_id AND json_extract(new_values_json,'$.allocationId')=a.id)
+    ORDER BY a.rowid DESC LIMIT 1`,id);
+  return { correctable:latest?.id,undo,item, payments, conflict, schedule, next, open, manualCount: manual.length,
     scheduled: sum(schedule.map(r => r.emiPaise)), scheduledInterest: sum(schedule.map(r => r.interestPaise)) };
 }
 

@@ -1,0 +1,5 @@
+# Activity and corrections
+
+Activity → Add or Edit offers optional Cash, UPI, Debit card, Credit card, Bank transfer or Other, notes, and a correction reason when editing. Blank description uses the chosen category. Search includes method and notes. Transaction details and History → Change history display retained original and corrected values with UTC timestamps. Reverse confirms removal of a live ordinary movement. The full before-image remains in change_logs in the same SQLite transaction. No synthetic offsetting income. Protected entries use the source module.
+
+src/core/transaction-service.ts, journal.ts, components/transaction-model.ts, transaction-sheet.tsx, change-history.tsx and app/(tabs)/transactions.tsx. Creation uses the existing durable submission ticket. Revision tokens guard Activity edits and reversal. Link checks protect assigned receipts and historical savings. Original unclassified transactions receive no automatic payment method or receipt assignment. Encrypted backups include the metadata. Analytics CSV remains an aggregate export without private per-entry notes.

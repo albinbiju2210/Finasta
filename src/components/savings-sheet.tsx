@@ -3,15 +3,15 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
 import { useSQLiteContext } from 'expo-sqlite';
 import {
-  cancelSavingsGoal, createSavingsGoal, goalIcons, listSavingsContributions, recordSavingsContribution,
+  cancelSavingsGoal, createSavingsGoal, goalIcons, savingHistory, adjustSaving, recordSavingsContribution,
   setSavingsArchived, setSavingsGoalPaused, updateSavingsGoal, validateGoal,
-  type GoalIcon, type SavingsContribution, type SavingsGoal,
+  type GoalIcon, type SavingLine, type SavingsGoal,
 } from '@/core/savings-goals';
 import { palette } from '@/constants/theme';
 import { Action, money, ui } from './account-ui';
 import { Sheet } from './budget-sheet';
 import { GlassChoice, GlassInput } from './glass';
-import { amountInput, localDay } from './transaction-model';
+import { amountInput, localDay, parseAmount } from './transaction-model';
 import { goalState, savingsAmount, savingsProgress, submitOnce } from './savings-model';
 
 type Operation = 'create' | 'details' | 'edit' | 'contribute' | 'pause' | 'resume' | 'archive' | 'restore' | 'cancel';
@@ -40,19 +40,67 @@ function Field({ label, value, onChange, hint, amount }: {
   </View>;
 }
 
-function Details({ goal, choose }: { goal: SavingsGoal; choose: (mode: Operation) => void }) {
+function Details({ goal, choose, saved }: { saved:(message:string,id:string)=>void; goal: SavingsGoal; choose: (mode: Operation) => void }) {
   const db = useSQLiteContext();
-  const [rows, setRows] = useState<SavingsContribution[]>();
+  const [rows, setRows] = useState<SavingLine[]>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let valid = true;
-    listSavingsContributions(db, goal.id).then(items => {
+    savingHistory(db, goal.id).then(items => {
       if (valid) setRows(items);
     }).catch(() => { if (valid) setFailed(true); });
     return () => { valid = false; };
   }, [db, goal.id, retry]);
   const { percent, remaining } = savingsProgress(goal.contributed_paise, goal.target_amount_paise);
+  const [limit,more]=useState(8);
+  const [line,select]=useState<SavingLine|'withdraw'>();
+  const [amount,setAmount]=useState('');
+  const [day,setDay]=useState(localDay());
+  const [notes,setNotes]=useState('');
+  const [error,warn]=useState('');
+  const [busy,block]=useState(false);
+  const lock=useRef(false);
+  const [request,key]=useState('');
+  const [review,confirm]=useState<'save'|'reverse'>();
+  function open(row?:SavingLine) {
+    select(row??'withdraw'); setDay(row?.contributed_at.slice(0,10)??localDay());
+    setAmount(row?amountInput(Math.abs(row.amount_paise)):'');setNotes(row?.notes??'');
+    key('saving_'+Date.now()+'_'+Math.random());warn('');confirm(undefined);
+  }
+  if(line){
+    const original=line==='withdraw'?undefined:line;
+    const direction=original&&original.amount_paise>0?1:-1;
+    const preview=review==='reverse'?0:parseAmount(amount);
+    const projected=preview===null?null:goal.contributed_paise-(original?.amount_paise??0)+direction*preview;
+    const valid=projected!==null&&Number.isSafeInteger(projected)&&projected>=0;
+    const submit=()=>void submitOnce(lock,async()=>{
+      block(true);warn('');
+      try{
+        await adjustSaving(db,{goalId:goal.id,request,day,notes,expected:goal.contributed_paise,
+          previousId:original?.id,reverse:review==='reverse',amount:review==='reverse'?Math.abs(original!.amount_paise):savingsAmount(amount)});
+        saved('Savings updated.',goal.id);
+      }catch(e){warn(e instanceof Error&&!/sqlite|constraint|database/i.test(e.message)?e.message:'Check savings history before trying again.');confirm(undefined);}
+      finally{block(false);}
+    });
+    return <>
+      <Text style={ui.heading}>{original?'Correct ':''}{direction===1?'Contribution':'Withdrawal'}</Text>
+      <Text style={ui.body}>{goal.name} · {money(goal.contributed_paise)} saved</Text>
+      <Text style={ui.meta}>{tracking}</Text>
+      {review?<><Text style={ui.body}>{review==='reverse'?'Reverse original '+money(original!.amount_paise):amount+' INR · '+day}{notes.trim()?' · '+notes.trim():''}</Text>
+        <Text style={ui.name}>{valid?'Saved after · '+money(projected):'Check the amount and available savings.'}</Text>
+        <Action disabled={busy||!valid} label={review==='reverse'?'Confirm reversal':'Confirm change'} onPress={submit}/>
+        <Action light disabled={busy} label="Back to form" onPress={()=>confirm(undefined)}/></>:<>
+        <Field amount label="Amount (₹)" value={amount} onChange={setAmount} hint="0.00"/>
+        <Field label="Date" value={day} onChange={setDay} hint="YYYY-MM-DD"/>
+        <Field label="Note" value={notes} onChange={setNotes} hint="Optional description"/>
+        {!!error&&<Text accessibilityRole="alert" style={ui.error}>{error}</Text>}
+        <Action label="Review change" onPress={()=>confirm('save')}/>
+        {original&&<Action destructive label="Reverse original" onPress={()=>confirm('reverse')}/>}
+        <Action light label="Back to goal" onPress={()=>select(undefined)}/>
+      </>}
+    </>;
+  }
   const editable = goal.status === 'active' || goal.status === 'paused';
   return <>
     <View style={ui.group}>
@@ -73,20 +121,23 @@ function Details({ goal, choose }: { goal: SavingsGoal; choose: (mode: Operation
       </>}
       <Action light label={goal.archived ? 'Restore' : 'Archive'} onPress={() => choose(goal.archived ? 'restore' : 'archive')} />
     </View>
-    <Text style={ui.heading}>Contribution history</Text>
+      {!goal.archived&&goal.status!=='cancelled'&&goal.contributed_paise>0&&<Action light label="Withdraw" onPress={()=>open()}/>}
+    <Text style={ui.heading}>Savings history</Text>
     {failed ? <>
       <Text accessibilityRole="alert" style={ui.error}>Could not load contributions.</Text>
       <Action label="Retry" onPress={() => { setFailed(false); setRetry(n => n + 1); }} />
     </> : !rows ? <ActivityIndicator accessibilityLabel="Loading history" color={palette.text} /> :
       !rows.length ? <Text style={ui.body}>No contributions yet.</Text> : <>
-        <Text style={ui.meta}>{rows.length} recorded · Average {money(Math.round(goal.contributed_paise / rows.length))}</Text>
-        {rows.map(row => <View key={row.id} style={ui.group}>
+        <Text style={ui.meta}>{rows.length} recorded · Includes corrections</Text>
+        {rows.slice(0,limit).map(row => <View key={row.id} style={ui.group}>
           <View style={[ui.row, ui.between]}>
-            <Text style={ui.body}>{row.contributed_at}</Text>
+            <Text style={ui.body}>{row.contributed_at} · {row.previous?'Original':row.reversed?'Reversed':row.amount_paise<0?'Withdrawal':'Contribution'}</Text>
             <Text style={ui.name}>{money(row.amount_paise)}</Text>
           </View>
+          {!row.previous&&!row.reversed&&!goal.archived&&goal.status!=='cancelled'&&<Action light label="Correct or reverse" onPress={()=>open(row)}/>}
           {row.notes && <Text style={ui.meta}>{row.notes}</Text>}
         </View>)}
+        {rows.length>limit&&<Action light label="More history" onPress={()=>more(limit+8)}/>}
       </>}
     {!goal.archived && editable && <Action label="Cancel goal" destructive onPress={() => choose('cancel')} />}
   </>;
@@ -123,7 +174,7 @@ export function SavingsSheet({ task, close, saved }: Props) {
         lines: [input.name, 'Target ' + money(input.targetAmountPaise), 'Saved ' + money(total),
           input.targetDate ? 'Due ' + input.targetDate : 'No target date', icon, input.description,
           total >= input.targetAmountPaise ? 'This will complete the goal and close it to further contributions.' : '',
-          initialPaise ? tracking + ' This entry cannot be edited or withdrawn.' : ''],
+          initialPaise ? tracking : ''],
         save: async () => {
           if (!goal) return createSavingsGoal(db, { ...input, initialPaise });
           await updateSavingsGoal(db, goal.id, input);
@@ -135,14 +186,15 @@ export function SavingsSheet({ task, close, saved }: Props) {
     if (!goal || mode === 'details') throw new Error('Choose a goal.');
     if (mode === 'contribute') {
       const amountPaise = savingsAmount(amount);
+      const request='saving_'+Date.now()+'_'+Math.random();
       const total = goal.contributed_paise + amountPaise;
       if (!Number.isSafeInteger(total)) throw new Error('Contribution total is too large.');
       return {
         lines: [goal.name, 'Add ' + money(amountPaise) + ' · ' + today, 'New saved amount ' + money(total),
           notes.trim(), total >= goal.target_amount_paise ? 'This will complete the goal. The full amount will be recorded.' : '',
-          tracking, 'Contributions cannot be edited or withdrawn.'],
+          tracking],
         save: async () => {
-          await recordSavingsContribution(db, { goalId: goal.id, amountPaise, contributedAt: today, notes });
+          await recordSavingsContribution(db, { goalId: goal.id, amountPaise, contributedAt: today, request, notes });
           return goal.id;
         },
         message: 'Contribution recorded.',
@@ -190,7 +242,7 @@ export function SavingsSheet({ task, close, saved }: Props) {
       {review.lines.filter(Boolean).map((line, index) =>
         <Text key={index} style={index === 0 ? ui.heading : ui.body}>{line}</Text>)}
       <Action light label="Back to form" disabled={busy} onPress={() => { setReview(undefined); setError(''); }} />
-    </> : mode === 'details' && goal ? <Details goal={goal} choose={setMode} /> :
+    </> : mode === 'details' && goal ? <Details goal={goal} choose={setMode} saved={saved} /> :
       mode === 'contribute' && goal ? <>
         <Text style={ui.heading}>{goal.name}</Text>
         <Text style={ui.body}>{money(goal.contributed_paise)} saved of {money(goal.target_amount_paise)}</Text>

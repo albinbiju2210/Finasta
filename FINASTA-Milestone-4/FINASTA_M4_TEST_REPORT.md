@@ -1,0 +1,15 @@
+# Verification record
+
+Final synthetic suite in isolated workspace, node --test --test-concurrency=1 tests/*.test.cjs. 193 executed, 193 passed, 0 failed, 0 skipped, 0 cancelled, 0 todo. 185 existing plus eight new. Earlier runs excluded. Node SQLite reports its experimental API warning. TypeScript --noEmit, ESLint src, Expo lint --no-cache and offline Android export exited zero. No new DDL. See FINASTA_M4_FINANCIAL_RECONCILIATION.md for SQLite and restore assertions.
+
+Offline Gradle assembleRelease and bundleRelease succeeded with ARM64 only. Test build uses local.finasta.f4c, FINASTA M4 CORE TEST, finasta-f4c-test.db, native KDF, backup diagnostics and no database-test route. Test identity substituted only in the isolated build project. Both packages checked for test filename, absence of production literal and absence of packaged databases and key files. apksigner and jarsigner verified the test signatures. Self-signed acceptance certificate SHA-256 7988adc8e3515177de1e29ffc5b4583df065f57308b58203e38940fa306abfe8. Final installed APK hash matched SHA256SUMS.txt. No production build.
+
+## Physical Android 17, Motorola Edge 70
+
+ADB input and screenshots on the real phone. Two independent runs with the same synthetic encrypted M4Test v8 image, three accounts, three transactions and zero transfers. No personal records. Cropped captures in screens. The first APK SHA-256 was a1c4488c5b05172788011ff5ba40185310e993d6a8e95d5558f475aa83bb7d5f.
+
+1. First APK. Restore preview, restore success and cold launch. Available ₹1,465, unknown card, income ₹2,000 and expenses ₹20. Withdrawal ₹50 reduced tracking from ₹500 to ₹450. Linked one ₹2,000 receipt against ₹5,000 expected. Allocated ₹15 to installment 2 as interest ₹10 plus principal ₹5 then undid it. Selected default B, observed B in new Activity. Corrected Snack ₹10 cash to ₹12 UPI and retained note. Three transactions, income ₹2,000 and spending ₹22. Budget tab showed empty state. Budget spending changes tested on desktop.
+2. Final APK installed over that exact test build. Cold launch showed ₹1,463 and unknown card. Accounts showed ₹1,475 and −₹12. The previous undo was visible. Fixed stale payment history after a loan refresh and removed empty note separator. USB disconnected at the correction form. After reconnect Android no longer listed the test package. Cause unknown. No assumption of persistence through package removal.
+3. Fresh install of the same final APK. Repeated encrypted restore and cold start. Corrected ₹525 to ₹510, saw both values immediately with principal ₹500 and interest ₹10. This run starts from the original ₹10 Snack. After cold restart Home showed ₹1,480 available and Analytics agreed with Home on income ₹2,000, expenses ₹20 and net ₹1,980. Reversing ₹510 immediately showed both historical events, total paid zero and principal ₹1,000. Another cold restart showed available ₹1,990, income ₹2,000 and expenses ₹10.
+
+Automated only for more extensive rollback, duplicate prevention, plan term history, savings corrections, populated budget assertions and legacy backup permutations. No claim of exhaustive device coverage.

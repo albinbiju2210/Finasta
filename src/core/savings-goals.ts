@@ -1,4 +1,6 @@
-import { statement } from './database/ownership';
+import { changes, logChange, today } from './journal';
+import { personalEnabled } from './report-source';
+import { transaction , statement } from './database/ownership';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 export type SavingsGoalStatus = 'active' | 'paused' | 'completed' | 'cancelled';
@@ -67,9 +69,15 @@ function metadata(row: Pick<Row, 'configuration_json'>) {
   return { icon, archived: config?.savingsArchived === true };
 }
 
+// Corrections never mutate the original contribution. One signed adjustment per review.
+function adjustment(db:SQLiteDatabase, goal:string) {
+  return personalEnabled(db) ? ` + COALESCE((SELECT SUM(json_extract(new_values_json,'$.delta'))
+    FROM change_logs WHERE entity_type='saving' AND entity_id=${goal}),0)` : '';
+}
+
 async function readGoals(database: SQLiteDatabase, highlights: boolean): Promise<SavingsGoal[]> {
   const rows = await database.getAllAsync<Row>(`
-    SELECT g.*, COALESCE(SUM(c.amount_paise), 0) AS contributed_paise
+    SELECT g.*, COALESCE(SUM(c.amount_paise), 0)${adjustment(database,"g.id")} AS contributed_paise
     FROM savings_goals g
     LEFT JOIN savings_contributions c ON c.goal_id = g.id
     ${highlights ? "WHERE g.status IN ('active', 'paused')" : ''}
@@ -122,7 +130,7 @@ type GoalFields = {
   description?: string | null;
   icon?: GoalIcon;
 };
-type Contribution = { goalId: string; amountPaise: number; contributedAt: string; notes?: string };
+type Contribution = { request?:string; goalId: string; amountPaise: number; contributedAt: string; notes?: string };
 
 export function validateGoal(input: GoalFields & { startDate: string }) {
   const name = input.name.trim();
@@ -174,7 +182,7 @@ export async function updateSavingsGoal(database: SQLiteDatabase, id: string, fi
       `UPDATE savings_goals SET name = ?, description = ?, target_amount_paise = ?, target_date = ?,
          configuration_json = json_set(configuration_json, '$.savingsIcon', ?),
          status = CASE WHEN (SELECT COALESCE(SUM(amount_paise),0) FROM savings_contributions
-                            WHERE goal_id = savings_goals.id) >= ? THEN 'completed' ELSE status END,
+                            WHERE goal_id = savings_goals.id)${adjustment(database,"savings_goals.id")} >= ? THEN 'completed' ELSE status END,
          updated_at = CURRENT_TIMESTAMP
        WHERE id = ? AND status IN ('active','paused')`,
       fields.name.trim(), fields.description?.trim() || null, fields.targetAmountPaise,
@@ -210,7 +218,7 @@ async function insertContribution(database: SQLiteDatabase, input: Contribution)
   if (!isDateOnly(input.contributedAt)) throw new Error('Enter a valid contribution date.');
   const goal = await currentGoal(database, input.goalId);
   if (goal.status !== 'active') throw new Error('Resume this goal before adding a contribution.');
-  const id = await getUnusedId(database, 'savings_contributions', 'savings_contribution');
+  const id = input.request || await getUnusedId(database, 'savings_contributions', 'savings_contribution');
   await database.runAsync(
     `INSERT INTO savings_contributions
        (id, goal_id, amount_paise, contributed_at, notes)
@@ -223,9 +231,9 @@ async function insertContribution(database: SQLiteDatabase, input: Contribution)
   );
 
   const total = await database.getFirstAsync<{ total_paise: number }>(
-    `SELECT COALESCE(SUM(amount_paise), 0) AS total_paise
+    `SELECT COALESCE(SUM(amount_paise), 0)${adjustment(database,"?")} AS total_paise
      FROM savings_contributions WHERE goal_id = ?`,
-    input.goalId
+    ...(personalEnabled(database)?[input.goalId]:[]),input.goalId
   );
   if (!Number.isSafeInteger(total?.total_paise)) throw new Error('Contribution total is too large.');
   if ((total?.total_paise ?? 0) >= goal.target_amount_paise) {
@@ -270,4 +278,62 @@ export async function cancelSavingsGoal(
   if (result.changes !== 1) {
     throw new Error('Active or paused savings goal was not found.');
   }
+}
+
+export type SavingLine = SavingsContribution & { original?:string; reversed?:boolean; previous?:boolean };
+
+export async function savingHistory(db:SQLiteDatabase, goalId:string) {
+  const base:SavingLine[]=await listSavingsContributions(db,goalId);
+  const events=await changes(db,'saving',goalId,-1);
+  const seen=new Set<string>();
+  return [...events.map(event=>{
+    const next=JSON.parse(event.new_values_json!);
+    return {...next, id:event.id} as SavingLine;
+  }),...base].map(line=>{
+    const key=line.original??line.id;
+    const previous=seen.has(key);
+    seen.add(key);
+    return {...line,previous};
+  });
+}
+
+export function checkTimeline(lines:SavingLine[]) {
+  let total=0;
+  const daily=new Map<string,number>();
+  for(const x of lines){
+    if(x.previous||x.reversed)continue;
+    if(!Number.isSafeInteger(x.amount_paise)||!x.amount_paise||!isDateOnly(x.contributed_at.slice(0,10)))
+      throw Error('Invalid savings history.');
+    const day=x.contributed_at.slice(0,10);
+    const sum=(daily.get(day)??0)+x.amount_paise;
+    if(!Number.isSafeInteger(sum))throw Error('Savings amount too large.');
+    daily.set(day,sum);
+  }
+  for(const day of [...daily.keys()].sort()){
+    total+=daily.get(day)!;
+    if(!Number.isSafeInteger(total)||total<0) throw Error('Insufficient savings on '+day+'. Check later withdrawals too.');
+  }
+  return total;
+}
+
+export function adjustSaving(db:SQLiteDatabase,input:{goalId:string; request:string; amount:number; day:string;
+  notes:string; previousId?:string; reverse?:boolean; expected:number}) {
+  return transaction(db,async tx=>{
+    const goal=await currentGoal(tx,input.goalId);
+    if(!personalEnabled(tx)||goal.status==='cancelled'||!input.request)throw Error('Goal unavailable.');
+    const lines=await savingHistory(tx,goal.id);
+    const old=lines.find(x=>x.id===input.previousId&&!x.previous&&!x.reversed);
+    if(checkTimeline(lines)!==input.expected || (input.previousId&&!old))throw Error('History changed. Refresh this goal.');
+    if(!isDateOnly(input.day)||input.day<goal.start_date||input.day>today())throw Error('Use a date from the start of the goal through today.');
+    if(!Number.isSafeInteger(input.amount)||input.amount<=0||(!old&&input.reverse))throw Error('Enter a positive amount.');
+    if(old && await tx.getFirstAsync('SELECT id FROM savings_contributions WHERE id=? AND (account_id IS NOT NULL OR transaction_id IS NOT NULL)',old.original??old.id))
+      throw Error('Linked historical savings cannot be corrected here.');
+    const amount=input.reverse?0:old&&old.amount_paise>0?input.amount:-input.amount;
+    const next={id:input.request,original:old?.original??old?.id??input.request,amount_paise:amount,
+      contributed_at:input.day,notes:input.notes.trim(),reversed:!!input.reverse,delta:amount-(old?.amount_paise??0)};
+    const total=checkTimeline([...lines.filter(x=>x!==old),next]);
+    await logChange(tx,'saving',goal.id,old,next,input.reverse?'Reverse':old?'Correct':'Withdraw',input.request);
+    await tx.runAsync("UPDATE savings_goals SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+      total>=goal.target_amount_paise?'completed':goal.status==='paused'?'paused':'active',goal.id);
+  });
 }

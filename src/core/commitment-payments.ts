@@ -1,3 +1,5 @@
+import { logChange } from './journal';
+import { personalEnabled } from './report-source';
 import { verifyPostedBalances } from './account-balances';
 import { requireOpenSpending } from './closed-spending';
 import { advanceDueDate, isValidDateOnly, validateEmiDates } from './emi-dates';
@@ -18,6 +20,7 @@ type LoanConfiguration = {
 };
 
 type CommitmentRow = {
+  remaining_installments:number;
   id: string;
   name: string;
   commitment_type: string;
@@ -118,7 +121,7 @@ export async function recordCommitmentPayment(
     const commitment =
       await database.getFirstAsync<CommitmentRow>(
         `SELECT id, name, commitment_type,
-                configuration_json, total_installments,
+                configuration_json, total_installments, remaining_installments,
                 start_date, frequency, next_due_date
          FROM financial_commitments
          WHERE id = ? AND is_active = 1`,
@@ -430,6 +433,10 @@ export async function recordCommitmentPayment(
       commitmentId
     );
 
+    if(personalEnabled(database))await logChange(database,'emi-state',paymentId,commitment,{
+      amount:paymentAmountPaise,principal:outstandingPrincipalPaise,remaining:remainingInstallments,
+      due:nextDueDate,allocations:existingAllocations.length
+    });
     await verifyPostedBalances(database);
     result = {
       transactionId,

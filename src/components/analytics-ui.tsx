@@ -320,12 +320,12 @@ export function Plans({ report }: { report: Report }) {
     </GlassCard>
     <GlassCard>
       <Text style={ui.heading}>Plan forecasts</Text>
-      <Text style={ui.meta}>Current active rules applied to each period. Receipts have no plan link in v6, so achievement is measured across plans.</Text>
+      <Text style={ui.meta}>Past dates use saved terms. Achievement compares all recorded income. See Income plans for linked receipts.</Text>
       <Page items={plans.items} render={p => {
-        const old = priorPlans?.items.find(item => item.id === p.id);
-        return <View key={p.id} style={ui.group}>
+        const old = priorPlans?.items.filter(item => item.id === p.id);
+        return <View key={p.id+(p.effective??'')} style={ui.group}>
           <Row label={p.name} value={p.frequency === 'irregular' ? 'No forecast' : money(p.expected)} />
-          {p.frequency !== 'irregular' && <Text style={ui.meta}>{p.frequency} · {p.count} × {money(p.expected_amount_paise)}{old ? ' · Previous ' + money(old.expected) : ''}</Text>}
+          {p.frequency !== 'irregular' && <Text style={ui.meta}>{p.frequency} · {p.count} × {money(p.expected_amount_paise)}{old?.length ? ' · Previous plan total ' + money(old.reduce((n,x)=>n+x.expected,0)) : ''}</Text>}
         </View>;
       }} />
     </GlassCard>

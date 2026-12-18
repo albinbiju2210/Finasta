@@ -1,3 +1,5 @@
+import { ChangeHistory } from '@/components/change-history';
+import { Sheet } from '@/components/budget-sheet';
 import { PageHeader, pageScrollProps } from '@/components/page-header';
 import { Lens } from '@/components/liquid';
 import { palette as c } from '@/constants/theme';
@@ -45,6 +47,7 @@ function Row({ item, open }: { item: Entry; open: () => void }) {
 export default function TransactionsScreen() {
   const db = useSQLiteContext();
   const { data, failed, refresh } = useAccountRead(useCallback(() => loadActivity(db), [db]));
+  const [history,show]=useState(false);
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<Filters>(all);
   const [sheet, setSheet] = useState<Entry | 'add' | 'filters'>();
@@ -107,7 +110,7 @@ export default function TransactionsScreen() {
             <View style={s.search}>
               <SymbolView name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }} size={20} tintColor={c.textSecondary} />
               <GlassInput accessibilityLabel="Search transactions" value={search} onChangeText={setSearch}
-                style={[ui.flex, s.input]} placeholder="Search description" placeholderTextColor={c.textSecondary} />
+                style={[ui.flex, s.input]} placeholder="Search notes or description" placeholderTextColor={c.textSecondary} />
             </View>
             <Action label="Filters" onPress={() => setSheet('filters')} />
           </View>
@@ -122,6 +125,7 @@ export default function TransactionsScreen() {
           </View>
           {!!selected && <Text style={ui.body}>{selected}</Text>}
           <PageHeader leading={<Text accessibilityRole="header" style={ui.heading}>History · {view.count}</Text>}>
+          <Action light label="Change history" onPress={()=>show(true)}/>
             {filtered && <Action light label="Reset all" onPress={reset} />}
           </PageHeader>
         </View>}
@@ -132,6 +136,7 @@ export default function TransactionsScreen() {
           <Text style={ui.body}>{filtered ? 'Change your search or reset the filters.' : 'Use + Add to record income or spending.'}</Text>
         </View>}
       />
+      {history&&<Sheet title="Transaction changes" busy={false} close={()=>show(false)}><ChangeHistory/></Sheet>}
       {sheet && <TransactionSheet data={data} entry={typeof sheet === 'object' ? sheet : undefined}
         filters={filters} filtering={sheet === 'filters'} close={() => setSheet(undefined)}
         apply={next => { if (next === all) reset(); else setFilters(next); setSheet(undefined); }}

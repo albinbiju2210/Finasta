@@ -1,3 +1,5 @@
+import { periods } from './plan-revisions';
+import { listIncomePlans } from './income-plans';
 import { statement } from './database/ownership';
 import { reportSource, personalEnabled, signedTotal } from './report-source';
 import type { SQLiteDatabase } from 'expo-sqlite';
@@ -27,7 +29,7 @@ export type IncomeTargetProgress = {
   periodType: 'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom';
 };
 
-type IncomePlanRow = {
+type IncomePlanRow = { effective?:string; through?:string;
   name: string;
   expected_amount_paise: number;
   frequency: 'daily' | 'weekly' | 'monthly' | 'yearly' | 'irregular';
@@ -80,6 +82,8 @@ export function occurrenceDates(plan: IncomePlanRow, from: string, to: string) {
 
 function countOccurrences(plan: IncomePlanRow, from: string, to: string, dates?: string[]): number {
   if (plan.frequency === 'irregular') return 0;
+  if(plan.effective&&from<plan.effective)from=plan.effective;
+  if(plan.through&&to>plan.through)to=plan.through;
   const lower = plan.start_date > from ? plan.start_date : from;
   const upper = plan.end_date && plan.end_date < to ? plan.end_date : to;
   if (lower > upper) return 0;
@@ -125,11 +129,11 @@ function addPaise(total: number, amount: number): number {
 // Per-plan expectations only. v6 receipts have no plan foreign key.
 export async function planForecast(database: SQLiteDatabase, from: string, to: string) {
   if (!validDate(from) || !validDate(to) || from > to) throw new Error('Invalid forecast range.');
-  const plans = await database.getAllAsync<IncomePlanRow & { id: string }>(
+  const plans = personalEnabled(database)?await periods(database,await listIncomePlans(database)):await database.getAllAsync<IncomePlanRow & { id: string }>(
     `SELECT id, name, expected_amount_paise, frequency, start_date, end_date
      FROM income_plans WHERE is_active = 1 AND start_date <= ?
        AND (end_date IS NULL OR end_date >= ?) ORDER BY name,id`, to, from);
-  const items = plans.map(plan => {
+  const items = plans.filter(p=>p.start_date<=to&&(!p.end_date||p.end_date>=from)&&(!p.effective||p.effective<=to)&&(!p.through||p.through>=from)).map(plan => {
     const count = countOccurrences(plan, from, to);
     return { ...plan, count, expected: addPaise(0, plan.expected_amount_paise * count) };
   });
@@ -176,7 +180,7 @@ export async function getIncomeReport(
     if (monthKeys.length > 120) throw new Error('Income report range cannot exceed 120 months.');
   }
 
-  const plans = await database.getAllAsync<IncomePlanRow>(
+  const plans = personalEnabled(database)?await periods(database,await listIncomePlans(database)):await database.getAllAsync<IncomePlanRow>(
     `SELECT name, expected_amount_paise, frequency, start_date, end_date
      FROM income_plans WHERE is_active = 1 AND start_date <= ?
        AND (end_date IS NULL OR end_date >= ?)`,

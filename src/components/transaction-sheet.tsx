@@ -1,3 +1,5 @@
+import { ChangeHistory } from './change-history';
+import { methods } from '../core/journal';
 import { useSubmission } from './submission';
 import { lockedSpending } from '../core/closed-spending';
 import { PageHeader, sheetInsets } from '@/components/page-header';
@@ -43,7 +45,8 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
   const [mode, setMode] = useState<'filters' | 'details' | 'delete' | 'edit'>(filtering ? 'filters' : entry ? 'details' : 'edit');
   const [filter, updateFilter] = useState(filters);
   const [draft, updateDraft] = useState({
-    type: entry?.type ?? ('expense' as Kind), account: entry?.account_id ?? '',
+    notes:entry?.notes??'', paymentMethod:entry?.payment_method??'',reason:'',
+    type: entry?.type ?? ('expense' as Kind), account: entry?.account_id ?? data.preferred ?? '',
     category: entry?.category_id ?? '', amount: entry ? amountInput(entry.amount_paise) : '',
     description: entry?.description ?? '', date: entry?.occurred_at.slice(0, 10) ?? localDay(),
   });
@@ -68,7 +71,7 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
   const categories = data.categories.filter(c => (!type || type === c.type) &&
     c.name.toLowerCase().includes(query.trim().toLowerCase()));
   const title = mode === 'filters' ? 'Filters' : mode === 'details' ? 'Transaction details' :
-    mode === 'delete' ? 'Delete transaction?' : entry ? 'Edit transaction' : 'New transaction';
+    mode === 'delete' ? 'Reverse transaction?' : entry ? 'Edit transaction' : 'New transaction';
 
   function dismiss() {
     if (lock.current || (creating && submission.busy)) return;
@@ -88,17 +91,20 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
     if (lock.current) return;
     const input = mode === 'delete' && entry ? null : validate(draft, data, entry);
     if (typeof input === 'string') return setError(input);
+    if(input && draft.paymentMethod && draft.paymentMethod!==entry?.payment_method &&
+      (draft.paymentMethod==='Credit card')!==(data.accounts.find(a=>a.id===draft.account)?.type==='credit'))
+      return setError('Choose Credit card only for credit accounts.');
     if (creating && input) return submission.submit({kind:'entry',input});
     lock.current = true;
     setBusy(true);
     setError('');
     try {
       if (input) await saveEntry(db, input, entry);
-      else if (entry) await removeEntry(db, entry);
-      saved(!input ? 'Transaction deleted.' : entry ? 'Transaction updated.' : 'Transaction saved.');
+      else if (entry) await removeEntry(db, entry,entry.revision);
+      saved(!input ? 'Transaction reversed.' : entry ? 'Transaction updated.' : 'Transaction saved.');
     } catch (cause) {
       console.error(cause);
-      setError(cause instanceof Error && cause.message === lockedSpending ? lockedSpending : 'Couldn’t save this change. Close and reopen the transaction to check its current state.');
+      setError(cause instanceof Error && (cause.message===lockedSpending||/^(Unlink|Entry changed|This historical)/.test(cause.message)) ? cause.message : 'Couldn’t save this change. Close and reopen the transaction to check its current state.');
       lock.current = false;
       setBusy(false);
     }
@@ -171,6 +177,11 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
                 change={amount => setDraft({ ...draft, amount })} />
               <Field label="Description" hint="Defaults to the category name" value={draft.description}
                 change={description => setDraft({ ...draft, description })} />
+              <Text style={ui.name}>Payment method</Text>
+              <View style={ui.row}>{methods.map(method=><Chip key={method} label={method}
+                selected={draft.paymentMethod===method} onPress={()=>setDraft({...draft,paymentMethod:draft.paymentMethod===method?'':method})}/>)}</View>
+              <Field label="Notes" value={draft.notes} change={notes=>setDraft({...draft,notes})} hint="Optional reference"/>
+              {!!entry&&<Field label="Reason for correction" value={draft.reason} change={reason=>setDraft({...draft,reason})} hint="Optional"/>}
               <Field label="Date" hint="YYYY-MM-DD" value={draft.date} change={date => setDraft({ ...draft, date })} />
               {!data.accounts.length && !entry?.archived_at ? <>
                 <Text style={ui.body}>Create or unarchive an account before recording a transaction.</Text>
@@ -184,6 +195,8 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
               <Text style={ui.heading}>{entry.description}</Text>
               <Text style={ui.body}>{entry.card_kind ?? entry.personal_label ?? (entry.type === 'income' ? 'Income' : 'Expense')} · {entry.category_name ?? 'Uncategorised'}</Text>
               <Text style={ui.body}>{entry.account_name}{entry.archived_at ? ' · archived' : ''} · {entry.occurred_at.slice(0, 10)}</Text>
+              {!!entry.payment_method&&<Text style={ui.body}>{entry.payment_method}</Text>}
+              {!!entry.notes&&<Text style={ui.body}>{entry.notes}</Text>}
               {entry.card_kind ? <>
                 <Text style={ui.body}>Card {entry.card_kind} · Spending impact {money(entry.reported_paise)}</Text>
                 <Action label="View card history" light onPress={() => {
@@ -203,10 +216,12 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
                 entry.reported_paise !== entry.amount_paise && <Text style={ui.body}>{entry.type === 'income'
                   ? 'Credit account entries are excluded from income.'
                   : 'Only allocated interest counts as expense · ' + money(entry.reported_paise)}</Text>}
-              {mode === 'delete' ? <Text style={ui.error}>Deleting this record changes balances and reports. This cannot be undone.</Text> :
+              {!linked&&mode==='details'&&<ChangeHistory entry={entry.id}/>}
+              {linked&&<Text style={ui.meta}>Review payments in Commitments.</Text>}
+              {mode === 'delete' ? <Text style={ui.error}>Remove this movement from balances and reports? Its original details stay in change history.</Text> :
                 <View style={ui.row}>
-                  <Action label="Edit" onPress={() => setMode('edit')} />
-                  {!linked && <Action destructive label="Delete" onPress={() => setMode('delete')} />}
+                  {!linked&&<Action label="Edit" onPress={() => setMode('edit')} />}
+                  {!linked && <Action destructive label="Reverse" onPress={() => setMode('delete')} />}
                 </View>}
               </>}
             </>}
@@ -217,7 +232,7 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
             {creating && submission.review ? null : filtering ? <View style={[ui.row, ui.between]}>
               <Action light label="Reset all" onPress={() => apply(all)} />
               <Action label="Apply filters" onPress={applyFilters} />
-            </View> : <Action destructive={mode === 'delete'} disabled={busy || (creating && submission.busy)} label={busy ? 'Saving…' : mode === 'delete' ? 'Confirm deletion' :
+            </View> : <Action destructive={mode === 'delete'} disabled={busy || (creating && submission.busy)} label={busy ? 'Saving…' : mode === 'delete' ? 'Confirm reversal' :
               entry ? 'Update transaction' : 'Save transaction'} onPress={submit} />}
           </View>}
         </View>

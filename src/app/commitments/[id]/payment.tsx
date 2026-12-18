@@ -124,7 +124,7 @@ export default function PaymentScreen() {
       <Pair label="Unapplied" value={money(review.unappliedPaise)} />
       {!!override && <Pair label="Next due" value={override} />}
       {!!notes && <Text style={ui.body}>{notes}</Text>}
-      <Text style={ui.meta}>Records one linked transaction. Only allocated interest counts as spending. This payment cannot be reversed here.</Text>
+      <Text style={ui.meta}>Records one linked transaction. Only allocated interest counts as spending. Review eligible corrections and excess in payment history. Card payments are locked.</Text>
     </Sheet>}
   </GlassScreen>;
 }
