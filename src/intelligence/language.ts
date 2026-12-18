@@ -40,7 +40,7 @@ export function interpret(text:string,day:string){
   s=s.replace(/\banother one\b/ig,'another')
     .replace(/(\d)\s+(lakh|crore|thousand|hundred)\b/ig,(_,digit:string,name:string)=>digit+'0'.repeat(String(scales[name.toLowerCase()]).length-1))
     .replace(sequence,numberWords)
-    .replace(/(\d)\s*(?:bucks|rupees|rs\.?)\b/gi,'$1');
+    .replace(/(\d)\s*(?:rupees?|rs\.?)\b/gi,'$1');
   if(/ambiguous-number|\d+\.\d+\s*(?:lakh|crore|thousand|hundred)|\bpoint\b/i.test(s+ ' '+text))
     return ambiguous('Please write the amount in digits, for example ₹1,250.50.');
   s=s.replace(/^(.+?) cost me (.+)$/i,'spent $2 on $1')

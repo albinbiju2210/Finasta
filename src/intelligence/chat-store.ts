@@ -5,5 +5,6 @@ export function storeHistory(value:string|null){
   const f=file();
   if(value===null){if(f.exists)f.delete();return;}
   if(!f.exists)f.create();
-  f.write(value);
+  // SDK 58 write() returns a promise. Finish before read-back or an erase can race it.
+  f.writeSync(value);
 }

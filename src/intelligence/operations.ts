@@ -61,7 +61,10 @@ export async function prepare(db:DB,d:Draft,id:string,today:string) {
   }
   const categories=()=>db.getAllAsync<{id:string;name:string}>("SELECT id,name FROM categories WHERE type='expense' ORDER BY name");
   if(['expense','income','edit','reverse'].includes(kind)){
-    const data=kind==='edit'||kind==='reverse'?await loadActivity(db):{
+    // Exact keys can use the existing entry projection without loading unrelated movements.
+    // Keep full matching for free text and display labels, including duplicate labels.
+    const target=d.record&&!d.record.includes(' · ')?{ordinaryId:d.record}:undefined;
+    const data=kind==='edit'||kind==='reverse'?await loadActivity(db,target):{
       accounts:await getActiveAccounts(db),entries:[],historical:[],preferred:'',
       categories:await db.getAllAsync<{id:string;name:string;type:'income'|'expense'}>('SELECT id,name,type FROM categories ORDER BY name'),
     };

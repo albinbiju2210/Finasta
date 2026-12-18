@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useImperativeHandle, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, ScrollView, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -12,12 +12,15 @@ import { questions } from '@/intelligence/context';
 import { empty, update, type Turn } from '@/intelligence/conversation';
 import type { Insight } from '@/intelligence/insights';
 import { readHistory,storeHistory } from '@/intelligence/chat-store';
-import { eraseHistory,recover,snapshot } from '@/intelligence/history';
+import {getRandomBytesAsync} from 'expo-crypto';
+import {protectChats,storageKind,unlockChats} from '@/intelligence/protected-chats';
+import { eraseHistory,recover } from '@/intelligence/history';
 import { windows } from '@/intelligence/period';
 
 const sources = {flow:'Analytics',accounts:'Accounts',personal:'Debts & Receivables',
   loans:'Loans',savings:'Savings',upcoming:'Commitments',budgets:'Budgets'};
-const stamp = (time:number) => new Date(time).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'});
+const times=new Intl.DateTimeFormat('en-IN',{hour:'2-digit',minute:'2-digit'});
+const stamp = (time:number) => times.format(time);
 
 function Cards({items}:{items:Insight[]}) {
   return <>{items.map(({title,description,period,values,source,priority},i)=>
@@ -43,6 +46,32 @@ function Answer({turn}:{turn:Turn}) {
   </View>;
 }
 
+// Keep keystrokes local. Only eligibility changes affect the review buttons.
+type ComposerHandle={edit:(value:string)=>void; hasDraft:()=>boolean};
+function Composer({ref,busy,missing,send,dirty,children}:{
+  ref:React.Ref<ComposerHandle>;busy:boolean;missing?:string;send:(text:string)=>Promise<void>;
+  dirty:(value:boolean)=>void;children:React.ReactNode;
+}){
+  const [draft,setDraft]=useState('');
+  const current=useRef('');
+  function edit(value:string){
+    const changed=!!current.current.trim()!==!!value.trim();
+    current.current=value;
+    setDraft(value);
+    if(changed)dirty(!!value.trim());
+  }
+  useImperativeHandle(ref,()=>({edit,hasDraft:()=>!!current.current.trim()}));
+  return <>
+        <GlassInput accessibilityLabel="Question or instruction" placeholder={missing?'Enter '+missing:'Ask or prepare an action'}
+          maxLength={180} value={draft} editable={!busy} onChangeText={edit}
+          autoComplete="off" spellCheck={false} autoCorrect={false} returnKeyType="send" onSubmitEditing={()=>void send(current.current)}/>
+        <View style={ui.row}>
+          <Action label="Send" disabled={busy||!draft.trim()} onPress={()=>void send(current.current)}/>
+          {children}
+        </View>
+  </>;
+}
+
 export default function AssistantScreen(){
   const db=useSQLiteContext();
   const assistant=useMemo(()=>localAssistant(db),[db]);
@@ -52,22 +81,78 @@ export default function AssistantScreen(){
 
   useEffect(()=>()=>engine.reset(),[engine]);
   function abandon(){engine.reset();review(undefined);}
-  const [initial]=useState(()=>{
-    try{
-      const value=readHistory();
-      return {state:value===null?empty():recover(value),keep:value!==null,error:false};
-    }catch{return {state:empty(),keep:false,error:true};}
+  const [session,setSession]=useState(()=>empty());
+  const [mode,setMode]=useState<ReturnType<typeof storageKind>|"open"|"error">(()=>{
+    try{return storageKind(readHistory());}catch{return 'error' as const;}
   });
-  const [session,dispatch]=useReducer(update,initial.state);
-  const [retain,keep]=useState(initial.keep);
-  const [storageError,warn]=useState(initial.error);
+  const [password,setPassword]=useState('');
+  const [repeat,setRepeat]=useState('');
+  const [notice,notify]=useState('');
+  const [saving,setSaving]=useState(false);
+  const lock=useRef(false);
+  const writing=useRef(false);
+  const live=useRef(true);
+  const vault=useRef<{password:string;value:string} | null>(null);
+  const retain=mode==='open';
   const [executing,execute]=useState(false);
   useEffect(()=>{
-    if(retain)try{storeHistory(snapshot(session));}catch{queueMicrotask(()=>warn(true));}
-  },[session,retain]);
-  const [draft,edit]=useState('');
+    live.current=true;
+    return ()=>{live.current=false;vault.current=null;};
+  },[]);
+  function clearFields(){setPassword('');setRepeat('');}
+  function resetChat(state=empty()){
+    abandon();setSession(state);edit('');expand(false);askDelete(false);clearFields();
+  }
+  function erase(){
+    if(writing.current)return;
+    vault.current=null;
+    resetChat();
+    try{
+      eraseHistory({readHistory,storeHistory});
+      setMode('off');notify('');
+    }catch{
+      setMode('error');
+      notify('History off. Could not erase saved copies. Retry in Chats.');
+    }
+  }
+  async function openChats(){
+    if(writing.current||lock.current)return;
+    writing.current=true;setSaving(true);notify('');
+    try{
+      const previous=readHistory();
+      if(storageKind(previous)!==mode)throw Error();
+      const state=mode==='locked'?await unlockChats(previous!,password):
+        mode==='legacy'?recover(previous!):empty();
+      const value=mode==='locked'?previous!:await protectChats({readHistory,storeHistory},
+        previous,state,password,repeat,getRandomBytesAsync,()=>live.current);
+      if(!live.current||readHistory()!==value)throw Error();
+      resetChat(state);vault.current={password,value};setMode('open');
+    }catch{notify('Could not open chats. Check the password, saved file and storage. Session only.');}
+    finally{clearFields();writing.current=false;setSaving(false);}
+  }
+  async function dispatch(event:Parameters<typeof update>[1]){
+    if(writing.current||!live.current)return;
+    const next=update(session,event);
+    const key=vault.current;
+    if(!key){setSession(next);return;}
+    // Do not acknowledge deletion until the new encrypted snapshot is durable.
+    if(event.type!=='delete')setSession(next);
+    writing.current=true;setSaving(true);
+    try{
+      key.value=await protectChats({readHistory,storeHistory},key.value,next,key.password,key.password,
+        getRandomBytesAsync,()=>live.current&&vault.current===key);
+      if(event.type==='delete')setSession(next);
+    }catch{
+      vault.current=null;setMode('locked');
+      notify('Chats could not be updated. Previous saved copies may remain. Reopen to check. History is off.');
+    }finally{writing.current=false;setSaving(false);}
+  }
+  const composer=useRef<ComposerHandle>(null);
+  const [dirty,setDirty]=useState(false);
+  const edit=(text:string)=>composer.current?.edit(text);
   const [period,select]=useState<WindowName>('Month to date');
-  const [busy,setBusy]=useState(true);
+  const [processing,setBusy]=useState(true);
+  const busy=processing||saving;
   const [failed,fail]=useState(false);
   const [confirm,askDelete]=useState(false);
   const [preview,setPreview]=useState<Insight[]>([]);
@@ -75,7 +160,6 @@ export default function AssistantScreen(){
   const [older,expand]=useState(false);
   const [help,showHelp]=useState(false);
   const scroll=useRef<React.ComponentRef<typeof ScrollView>>(null);
-  const lock=useRef(false);
   const thread=session.threads.find(t=>t.id===session.current)!;
   const latest=thread.turns[0];
 
@@ -92,21 +176,21 @@ export default function AssistantScreen(){
 
   async function send(text:string,expected?:string,label?:string){
     const question=text.trim();
-    if(!question || lock.current) return;
+    if(!question || writing.current || lock.current) return;
     lock.current=true;
     Keyboard.dismiss();
     const asked=Date.now();
     setBusy(true);
     fail(false);
     expand(false);
-    show(false);showHelp(false);
+    clearFields();show(false);showHelp(false);
     askDelete(false);
     scroll.current?.scrollTo({y:0});
     try {
       execute(/^confirm\b/i.test(question));
       const reply=await engine.input({source:'text',text:question},period,expected);
       review(reply.proposal);
-      dispatch({type:'answer',turn:{pending:!!reply.proposal&&!reply.response,suggestions:reply.suggestions,question:label??question,asked,message:reply.message,response:reply.response??null,answered:Date.now()}});
+      await dispatch({type:'answer',turn:{pending:!!reply.proposal&&!reply.response,suggestions:reply.suggestions,question:label??question,asked,message:reply.message,response:reply.response??null,answered:Date.now()}});
       if(reply.reference){
         setPreview([]);
         try{setPreview(await assistant.answer(questions.summary,period)??[]);}catch{fail(true);}
@@ -129,14 +213,10 @@ export default function AssistantScreen(){
           selected={period===w} label={w} onPress={()=>{
             if(w!==period){abandon();setBusy(true);fail(false);setPreview([]);select(w);}
           }}/>)}</View>
-        <GlassInput accessibilityLabel="Question or instruction" placeholder={proposal?.missing?'Enter '+proposal.missing:'Ask or prepare an action'}
-          maxLength={180} value={draft} editable={!busy} onChangeText={edit}
-          autoCorrect={false} returnKeyType="send" onSubmitEditing={()=>void send(draft)}/>
-        <View style={ui.row}>
-          <Action label="Send" disabled={busy||!draft.trim()} onPress={()=>void send(draft)}/>
+        <Composer ref={composer} busy={busy} missing={proposal?.missing} send={send} dirty={setDirty}>
           <Action light label="Examples" disabled={busy} onPress={()=>showHelp(!help)}/>
-          <Action light label="Chats" disabled={busy||!!proposal} onPress={()=>{show(!manage);askDelete(false);}}/>
-        </View>
+          <Action light label="Chats" disabled={busy||!!proposal} onPress={()=>{clearFields();show(!manage);askDelete(false);}}/>
+        </Composer>
       </FinancialSummaryCard>
       {help && <GlassCard>
         <Text style={ui.heading}>Things to try</Text>
@@ -147,25 +227,33 @@ export default function AssistantScreen(){
       </GlassCard>}
       {manage && <GlassCard>
         <Text style={ui.heading}>Local chats</Text>
-        <Text style={ui.meta}>Five chats · ten exchanges each. Optional history includes financial details in local app or browser storage, without extra encryption. Changing retention clears all open chats. Only new messages are kept after enabling. Restoring a backup clears saved chats.</Text>
-        <Action light disabled={busy} label={retain||storageError?'Turn off and erase history':'Keep history on this device'} onPress={()=>{
-          try{if(retain||storageError){eraseHistory({readHistory,storeHistory});
-              abandon();dispatch({type:'erase'});keep(false);edit('');expand(false);askDelete(false);}else {abandon();dispatch({type:'erase'});keep(true);edit('');expand(false);}warn(false);}catch{warn(true);}
-        }}/>
-        {session.threads.map(t=><GlassChoice key={t.id} selected={session.current===t.id}
+        <Text style={ui.meta}>Five chats · ten exchanges each. Saving is optional and password protected. Opening saved chats replaces temporary chats. Forgetting the password means you can only erase saved chats. Restoring a backup erases saved chats.</Text>
+        {mode==='legacy'&&<Text style={ui.body}>Older chats are unencrypted. Protect them with a new password or erase them.</Text>}
+        {mode==='error'&&<Text style={ui.error}>Unreadable chat storage. Saved data has not been opened.</Text>}
+        {!retain && mode!=='error' && <>
+          <GlassInput secureTextEntry autoComplete="off" autoCorrect={false} maxLength={256} editable={!busy}
+            accessibilityLabel="Chat password" placeholder="Chat password (12–256 characters)" value={password} onChangeText={setPassword}/>
+          {mode!=='locked'&&<GlassInput secureTextEntry autoComplete="off" autoCorrect={false} maxLength={256} editable={!busy}
+            accessibilityLabel="Repeat chat password" placeholder="Repeat password" value={repeat} onChangeText={setRepeat}/>}
+          <Action light disabled={busy||!password||(mode!=='locked'&&(password!==repeat||Array.from(password).length<12))}
+            label={mode==='locked'?'Unlock saved chats':mode==='legacy'?'Encrypt older chats':'Keep encrypted history'} onPress={()=>void openChats()}/>
+        </>}
+        {mode!=='off'&&<Action light disabled={busy} label="Turn off and erase history" onPress={erase}/>}
+        {session.threads.map(t=><GlassChoice key={t.id} disabled={busy} selected={session.current===t.id}
           label={'Chat '+t.id+' · '+(t.turns[0]?.question.slice(0,26)??'Empty')}
-          onPress={()=>{abandon();dispatch({type:'select',id:t.id});show(false);edit('');expand(false);}}/>)}
+          onPress={()=>{clearFields();abandon();dispatch({type:'select',id:t.id});show(false);edit('');expand(false);}}/>)}
         <View style={ui.row}>
-          <Action label="New chat" disabled={session.threads.length>=5}
-            onPress={()=>{abandon();dispatch({type:'new'});show(false);edit('');expand(false);}}/>
-          <Action light destructive label={confirm?'Confirm deletion':'Delete chat'} onPress={()=>{
+          <Action label="New chat" disabled={busy||session.threads.length>=5}
+            onPress={()=>{clearFields();abandon();dispatch({type:'new'});show(false);edit('');expand(false);}}/>
+          <Action light destructive disabled={busy} label={confirm?'Confirm deletion':'Delete chat'} onPress={()=>{
             if(!confirm) return askDelete(true);
-            abandon();dispatch({type:'delete'});askDelete(false);edit('');expand(false);
+            clearFields();abandon();dispatch({type:'delete'});askDelete(false);edit('');expand(false);
           }}/>
         </View>
       </GlassCard>}
-      {storageError&&<Text accessibilityRole="alert" style={ui.error}>History storage failed. Check Chats to erase saved copies.</Text>}
-      {busy&&<Text accessibilityLiveRegion="polite" style={ui.meta}>{executing?'Checking confirmation and saving…':'Checking local records…'}</Text>}
+      {!!notice&&<Text accessibilityRole="alert" style={ui.error}>{notice}</Text>}
+      {!manage&&!retain&&mode!=='off'&&<Text style={ui.meta}>Saved chats unavailable until opened in Chats. Temporary session.</Text>}
+      {busy&&<Text accessibilityLiveRegion="polite" style={ui.meta}>{saving?'Protecting chats…':executing?'Checking confirmation and saving…':'Checking local records…'}</Text>}
       {busy && <ActivityIndicator accessibilityLabel="Processing locally" color={palette.text}/>}
       {failed && <Text accessibilityRole="alert" style={ui.error}>Couldn’t verify local data. Try asking again.</Text>}
       {latest && <Answer turn={latest}/>}
@@ -177,7 +265,7 @@ export default function AssistantScreen(){
         {proposal.choices.map(c=><Action key={c.value} light label={c.label} disabled={busy}
           onPress={()=>void send(proposal.missing+': '+c.value,proposal.id,c.label)}/>)}
         {!!proposal.confirm && <Action label={proposal.confirm} destructive={proposal.level==='C'}
-          disabled={busy||!!draft.trim()} onPress={()=>void send(proposal.confirm!,proposal.id)}/>}
+          disabled={busy||dirty} onPress={()=>{if(composer.current&&!composer.current.hasDraft())void send(proposal.confirm!,proposal.id);}}/>}
         <Action label="Cancel" light disabled={busy} onPress={()=>void send('Cancel',proposal.id)}/>
         <Text style={ui.meta}>Edit a field below or type “Make it 450”. Send changes before confirming.</Text>
         <View style={ui.row}>{proposal.editable.map(key=><GlassChoice key={key} label={key} selected={false}

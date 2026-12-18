@@ -32,9 +32,10 @@ import {
 
 type Month = MonthlyFinanceOverview & { start: Date };
 
+const integers=new Intl.NumberFormat('en-IN');
 function money(paise: number) {
   const digits = String(Math.abs(paise)).padStart(3, '0');
-  const rupees = Number(digits.slice(0, -2)).toLocaleString('en-IN');
+  const rupees = integers.format(Number(digits.slice(0, -2)));
   return `${paise < 0 ? '-' : ''}₹${rupees}.${digits.slice(-2)}`;
 }
 
@@ -148,6 +149,7 @@ function Dashboard({ onRetry }: { onRetry: () => void }) {
         const availableBalancePaise =
           getAvailableBalancePaise(accountBalances);
 
+        if (!active) return;
         const now = new Date();
         const formatDate = (date: Date) =>
           `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -155,9 +157,11 @@ function Dashboard({ onRetry }: { onRetry: () => void }) {
         const overview = await getMonthlyFinanceOverview(
           database, formatDate(new Date(now.getFullYear(), now.getMonth(), 1)), formatDate(now)
         );
+        if (!active) return;
         const throughDate = formatDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 30));
         const dashboardHighlights = await getDashboardHighlights(database, formatDate(now), throughDate);
 
+        if (!active) return;
         const recentResults = await getRecentMovements(database);
 
         if (active) {
@@ -167,19 +171,14 @@ function Dashboard({ onRetry }: { onRetry: () => void }) {
           const current = { start: new Date(now.getFullYear(), now.getMonth(), 1), ...overview };
           setMonths([current]);
           setHighlights(dashboardHighlights);
+          const yesterday = new Date(now);
+          yesterday.setDate(now.getDate() - 1);
+          const isSameDay = (a: Date, b: Date) =>
+            a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
           setRecentTransactions(
             recentResults.map((item) => {
               const transactionDate = new Date(item.occurred_at);
-              const today = new Date();
-              const yesterday = new Date();
-              yesterday.setDate(today.getDate() - 1);
-
-              const isSameDay = (a: Date, b: Date) =>
-                a.getFullYear() === b.getFullYear() &&
-                a.getMonth() === b.getMonth() &&
-                a.getDate() === b.getDate();
-
-              const date = isSameDay(transactionDate, today)
+              const date = isSameDay(transactionDate, now)
                 ? 'Today'
                 : isSameDay(transactionDate, yesterday)
                   ? 'Yesterday'
@@ -206,15 +205,13 @@ function Dashboard({ onRetry }: { onRetry: () => void }) {
               return { start, ...await getMonthlyFinanceOverview(database, formatDate(start), formatDate(end)) };
             }));
             if (active) setMonths([...history, current]);
-          } catch (error) {
-            console.error(error);
+          } catch {
             if (active) setHistoryFailed(true);
           }
         }
       }
 
-      loadDashboard().catch(error => {
-        console.error(error);
+      loadDashboard().catch(() => {
         if (active) setFailed(true);
       });
 

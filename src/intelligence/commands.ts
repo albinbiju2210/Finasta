@@ -23,7 +23,7 @@ export type Draft={kind:Kind; find?:string; on?:string; creditPurchase?:boolean;
 // Reject currency before extracting numeric substrings, including on follow-up turns.
 export function foreignCurrency(text:string){
   const clean=text.normalize('NFKC').replaceAll('₹','');
-  return /[$¢£¤¥֏؋৳฿៛\u20a0-\u20cf﷼]|(?:^|[^a-z])(?:usd|eur|gbp|aud|cad|nzd|aed|jpy|cny|chf|hkd|sgd|sar|qar|omr|kwd|bhd|myr|krw|pkr|npr|lkr|bdt|thb|idr|php|vnd|rub|brl|mxn|zar|dkk|sek|nok|twd|kes|ngn|ils|pln|usdt|btc|eth|dollars?|bucks usd|euros?|pounds?|sterling|yen|yuan|dirhams?|riyals?|rials?|dinars?|pesos?|francs?|taka|baht|won|bitcoins?|cents?)(?![a-z])/iu.test(clean);
+  return /[$¢£¤¥₿֏؋৳฿៛\u20a0-\u20cf﷼]|(?:^|[^a-z])(?:usd|eur|gbp|aud|cad|nzd|aed|jpy|cny|chf|hkd|sgd|sar|qar|omr|kwd|bhd|myr|krw|pkr|npr|lkr|bdt|thb|idr|php|vnd|rub|brl|mxn|zar|dkk|sek|nok|twd|kes|ngn|ils|pln|usdt|btc|eth|dollars?|bucks?|quid|pesetas?|sterlings?|florins?|rupees? (?:nepalese|pakistani)|euros?|pounds?|sterling|yen|yuan|dirhams?|riyals?|rials?|dinars?|pesos?|francs?|taka|baht|won|bitcoins?|cents?)(?![a-z])/iu.test(clean);
 }
 export function cardIntent(s:string){
   if(!/\bcard\b/i.test(s)||!/^(i )?(pay|paid|spent|bought|made|record|settle|refund|received|purchased|charged|add)\b/i.test(s))return;
@@ -52,10 +52,34 @@ export function normalize(text:string) {
 const money=/((?:₹|rs\.?|inr)?\s*\d[\d,]*(?:\.\d+)?)/gi;
 const dateWords=/\b(?:today|yesterday|on \d{4}-\d\d-\d\d|\d{4}-\d\d-\d\d)\b/gi;
 
+// Amounts can be followed by grammar words, not arbitrary currency units.
+// Run on normalized number words too. Dates and opaque record keys are not money.
+export function unclearAmount(text:string){
+  const value=text.replace(dateWords,' ').replace(/\s+note:.+$/i,'').trim();
+  const part=value.match(money)?.[0];
+  if(!part)return false;
+  const start=value.indexOf(part);
+  const before=value.slice(0,start).trim();
+  const after=value.slice(start+part.length).trim();
+  if(after && !/^(?:on|at|for|from|to|into|with|via|using|of|this month|towards?|including|includes?|interest|principal|received|salary|income|expense|inclusive|plus|incl\.?|card|emi)\b/i.test(after)
+    && !/^(?:fuel|food) expense$/i.test(after))return true;
+  if(/^(?:i )?(?:spent|paid|received|earned|expense|borrowed|borrow|lent|lend|repaid|repay|transfer|refund|add)\b/i.test(before)
+    && !/^(?:i )?(?:spent|paid|received|earned|expense|borrowed|borrow|lent|lend|repaid|repay|transfer|refund|add)(?: another| back| salary| income| interest(?: only)?| only interest| a refund)?$/i.test(before)
+    && !/\b(?:goal|budget|emi|savings?|card|refund|purchase|bill|interest|salary|income|expense)\b/i.test(before))return true;
+  return false;
+}
+
+export function unclearAction(text:string){
+  return /\b(?:fronted|spotted|floated|loaned|iou|advances?|credit purchase|credit bill|cardless|spot me|payback|payoff|reimburs\w*|cashback|chargeback|instal+ments?|apr|yield|finance charges?|wire[d]?|remitt\w*|shifted|moved|set aside|stashed|top[p -]*up|put away|principal|lent out|paid off loan|borrowings?|lending|repayment|repaid me|paying back)\b/i.test(text)
+    || /\b(?:borrow(?:ed)?|lend|lent)\b.*\binterest\b/i.test(text)
+    || /\b(?:card|emi|refund|settlement)\b.*\binterest\b|\binterest\b.*\b(?:card|emi|refund|settlement)\b/i.test(text)
+    || /\b(?:transfer|borrowed|lent|repaid)\b.*\b(?:savings goal|card|refund|emi)\b/i.test(text);
+}
 export function parseCommand(input:string,day:string,previousCategory?:string):Draft|undefined {
   if(foreignCurrency(input))return;
   let text=interpret(normalize(input),day).text;
   if(!text || /[?;]|\b(if|maybe|not|never|hypothetically|suppose|pretend|unless|considering|tomorrow|next|last month|last week|could|would|might|should|please don't|or|and|instead|hypothetical|plan to)\b/i.test(text)) return;
+  if(unclearAmount(text)||unclearAction(text))return;
   const note=text.match(/\s+note:\s*(.+)$/i);
   if(note)text=text.slice(0,note.index);
   const dates=text.match(dateWords)??[];

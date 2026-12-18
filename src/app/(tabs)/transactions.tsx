@@ -7,7 +7,7 @@ import { GlassScreen, GlassInput, FinancialSummaryCard } from '@/components/glas
 import { useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SymbolView } from 'expo-symbols';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
 import { Action, money, ui, useAccountRead } from '@/components/account-ui';
 import { activityView, all, loadActivity, period, validDay, type Entry, type Filters } from '@/components/transaction-model';
@@ -53,7 +53,8 @@ export default function TransactionsScreen() {
   const [sheet, setSheet] = useState<Entry | 'add' | 'filters'>();
   const [message, setMessage] = useState('');
   const list = useRef<SectionList<Entry>>(null);
-  const view = useMemo(() => activityView(data?.entries ?? [], filters, search), [data, filters, search]);
+  const appliedSearch = useDeferredValue(search);
+  const view = useMemo(() => activityView(data?.entries ?? [], filters, appliedSearch), [data, filters, appliedSearch]);
   useFocusEffect(useCallback(() => { setMessage(''); }, []));
   const reset = () => { setFilters(all); setSearch(''); setMessage(''); };
   const filtered = !!(search || filters.account || filters.start || filters.category !== '' || filters.type);
@@ -76,7 +77,7 @@ export default function TransactionsScreen() {
 
   return (
     <GlassScreen tab edges={['top', 'left', 'right']}>
-      <SectionList {...pageScrollProps} ref={list} sections={view.sections} stickySectionHeadersEnabled={false}
+      <SectionList {...pageScrollProps} ref={list} sections={view.sections} windowSize={7} maxToRenderPerBatch={6} stickySectionHeadersEnabled={false}
         keyExtractor={item => item.id} keyboardShouldPersistTaps="handled"
         contentContainerStyle={[ui.page, s.list]}
         ListHeaderComponent={<View style={s.header}>
@@ -124,13 +125,13 @@ export default function TransactionsScreen() {
             ))}
           </View>
           {!!selected && <Text style={ui.body}>{selected}</Text>}
-          <PageHeader leading={<Text accessibilityRole="header" style={ui.heading}>History · {view.count}</Text>}>
+          <PageHeader leading={<Text accessibilityRole="header" style={ui.heading}>{search===appliedSearch?'History · '+view.count:'Filtering…'}</Text>}>
           <Action light label="Change history" onPress={()=>show(true)}/>
             {filtered && <Action light label="Reset all" onPress={reset} />}
           </PageHeader>
         </View>}
         renderSectionHeader={({ section }) => <Text style={s.day}>{dateTitle(section.title)}</Text>}
-        renderItem={({ item }) => <Row item={item} open={() => setSheet(item)} />}
+        renderItem={({ item }) => <Row item={item} open={() => {if(search===appliedSearch)setSheet(item);}} />}
         ListEmptyComponent={<View style={[ui.card, ui.center]}><Lens layer="row" />
           <Text style={ui.heading}>{filtered ? 'No matching transactions' : 'No transactions yet'}</Text>
           <Text style={ui.body}>{filtered ? 'Change your search or reset the filters.' : 'Use + Add to record income or spending.'}</Text>

@@ -46,7 +46,7 @@ export function period(previous = false, today = new Date()) {
 }
 
 // Keep the original movement visible even when only part of it enters reports.
-export async function loadActivity(db: SQLiteDatabase) {
+export async function loadActivity(db: SQLiteDatabase, selection?: {ordinaryId:string}) {
   await reportSource(db);
   const [accounts, categories, entries] = await Promise.all([
     getActiveAccounts(db),
@@ -62,9 +62,10 @@ export async function loadActivity(db: SQLiteDatabase) {
       FROM transactions t ${movementJoin(db)} JOIN accounts a ON a.id = t.account_id
       ${personalEnabled(db)?"LEFT JOIN change_logs j ON j.rowid=(SELECT rowid FROM change_logs WHERE entity_type='entry' AND entity_id=t.id ORDER BY rowid DESC LIMIT 1)":""}
       LEFT JOIN categories c ON c.id = t.category_id
-      ORDER BY t.occurred_at DESC, t.created_at DESC, t.id DESC`),
+      ${selection ? 'WHERE t.id = ?' : 'ORDER BY t.occurred_at DESC, t.created_at DESC, t.id DESC'}`,
+      ...(selection ? [selection.ordinaryId] : [])),
   ]);
-  if(personalEnabled(db)) {
+  if(!selection && personalEnabled(db)) {
     const events=await db.getAllAsync<Entry>(`
       SELECT 'card:'||e.id id, e.kind card_kind,e.cash_delta,e.card account_id,
         e.category_id, c.name category_name, a.name account_name,a.archived_at,
@@ -73,8 +74,10 @@ export async function loadActivity(db: SQLiteDatabase) {
         0 payment_count, NULL commitment_name
       FROM card_effects e JOIN accounts a ON a.id=e.card LEFT JOIN categories c ON c.id=e.category_id
       WHERE e.cash_delta<>0 OR e.spending<>0 ORDER BY e.day DESC,e.seq DESC`);
-    entries.push(...events);
-    entries.sort((a,b)=>b.occurred_at.localeCompare(a.occurred_at));
+    if (events.length) {
+      for (const event of events) entries.push(event);
+      entries.sort((a,b)=>b.occurred_at.localeCompare(a.occurred_at));
+    }
   }
   for (const row of entries) {
     if (row.personal_label) row.reported_paise = row.adjustment!;
@@ -98,10 +101,12 @@ export function activityView(entries: Entry[], filters: Filters, search: string)
         (filters.type && kind !== filters.type) ||
         (filters.account && row.account_id !== filters.account) ||
         (filters.category !== '' && row.category_id !== filters.category) ||
-        ![row.description,row.notes,row.payment_method].join(' ').toLowerCase().includes(query)) continue;
-    const group = days.get(date) ?? [];
-    group.push(row);
-    days.set(date, group);
+        (query && !(row.notes || row.payment_method
+          ? [row.description,row.notes,row.payment_method].join(' ')
+          : row.description ?? '').toLowerCase().includes(query))) continue;
+    const group = days.get(date);
+    if (group) group.push(row);
+    else days.set(date,[row]);
     count++;
     if (row.payment_count > 1 || !Number.isSafeInteger(row.reported_paise) || (!row.personal_label && !row.card_kind && row.reported_paise < 0)) invalid = true;
     if (kind === 'income') income += row.reported_paise;

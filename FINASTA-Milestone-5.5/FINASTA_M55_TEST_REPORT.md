@@ -1,0 +1,14 @@
+# Milestone 5.5 test record
+
+246 Node tests passed. Zero failures, skips, cancellations or todo. No real ledger was opened. The isolated desktop mirror used the existing guarded DatabaseSync setup and a dedicated temporary root for synthetic process-death fixtures. The full command was node --test --test-concurrency=1 tests/*.test.cjs. Large runs additionally set FINASTA_SCALE=1. TypeScript via npm run typecheck, uncached ESLint on src and uncached Expo lint exited zero. SDK-generated types included /assistant.
+
+## Regression coverage
+
+- tests/conversational.test.cjs and tests/advanced-ai.test.cjs cover the 23-action registry and accounting service paths. They include ordinary entry mutations, transfer replacement and void, budget changes, savings contributions, corrections and withdrawals, debt principal and interest, EMI, card purchases, settlement, statement, refund and reversal. The previous positive bucks expectation was changed deliberately to an INR case plus a negative assertion. No test was skipped.
+- tests/safety54.test.cjs retains H1–H5, confirmation replacement, reporting boundaries and restored-ledger checks. Mixed ₹210 includes ₹180 principal and ₹30 interest only after the user supplies ₹30. The card case checks liability and net spending. The corrected ₹350 posts once.
+- tests/protection55.test.cjs adds supported/unsupported currency, conflicting intent, no unintended transaction, authenticated persistence, invalid credentials and payloads, legacy handling, replay after erasure and interrupted replacement. Synthetic secrets are random and local.
+- tests/render55.test.cjs uses actual screen state and host mocks for typing, session-only chat, opting in, saved chat, erasure, re-enabling and failed deletion. No financial action is posted by that harness. Tests exercise actual encryption with in-memory storage. The login-free assistant and no-network acceptance package were checked separately from device operation.
+- tests/scale55.test.cjs verifies exact totals, filtering, bounded results, target identity, missing ID, recovery of bounded history, integrity_check and foreign_key_check. The full scale run reached 50,000 synthetic records.
+- Existing recovery tests cover invalid backups, cancellation, process exit during restore, rollback, repeat attempts, stale queries and submission recovery. Conversation tests include cancellation, session reset, expiry, duplicate confirmation, query-only write failure and interrupted approval. The final adapter regression simulates the asynchronous SDK 58 write. The phone provided separate native evidence, including an immediate post-update error. See ANDROID_ACCEPTANCE.
+
+The Android acceptance report records successful build and signature checks. The final guarded suite included the 50,000-row scale setting. No Database Test screen was executed.

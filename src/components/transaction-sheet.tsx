@@ -103,7 +103,6 @@ export function TransactionSheet({ data, entry, filters, filtering, close, apply
       else if (entry) await removeEntry(db, entry,entry.revision);
       saved(!input ? 'Transaction reversed.' : entry ? 'Transaction updated.' : 'Transaction saved.');
     } catch (cause) {
-      console.error(cause);
       setError(cause instanceof Error && (cause.message===lockedSpending||/^(Unlink|Entry changed|This historical)/.test(cause.message)) ? cause.message : 'Couldn’t save this change. Close and reopen the transaction to check its current state.');
       lock.current = false;
       setBusy(false);

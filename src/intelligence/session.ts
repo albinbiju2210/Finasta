@@ -3,7 +3,7 @@ import { transaction } from '../core/database/ownership';
 import { todayLocal } from '../core/personal';
 import { reportSource } from '../core/report-source';
 import { localAssistant, type WindowName } from './assistant';
-import { actions, foreignCurrency, cardIntent, normalize, parseCommand, patch, type Draft, type Field, type Kind } from './commands';
+import { actions, unclearAction, unclearAmount, foreignCurrency, cardIntent, normalize, parseCommand, patch, type Draft, type Field, type Kind } from './commands';
 import { resolveRange } from './report-range';
 import type { Period } from './period';
 import { recognize } from './context';
@@ -223,11 +223,13 @@ export function createSession(db:DB,clock=Date.now,localDay=todayLocal){
       }
       const candidate=interpret(text,day);
       if(candidate.confidence==='clarify')return {message:candidate.reason};
+      if(unclearAmount(candidate.text))return {message:'Which INR amount? Use digits and an explicit action, for example Spent ₹300 on food.'};
+      if(unclearAction(candidate.text))return {message:'Which action do you mean? Specify the movement, account and INR amount separately.'};
       const draft=parseCommand(text,day,previous?.category);
       if(draft&&draft.kind==='expense'&&/^(?:add )?another\b/i.test(text)&&previous?.account&&!draft.account)
         draft.account=previous.account;
       if(draft?.kind==='expense'&&/^(?:add )?another one$/i.test(text)&&previous?.merchant)draft.description=previous.merchant;
-      if(!draft)return {message:'Unsupported locally. Try “Spent 300 on food”, “Show my last five transactions” or “Create a savings goal of 25000”.'};
+      if(!draft)return {message:'Which financial action do you mean? Unsupported locally. Try “Spent 300 on food”, “Show my last five transactions” or “Create a savings goal of 25000”.'};
       return await propose({draft,day,original:raw,created:clock()});
     }catch(e){clear();return {message:errorText(e)+' No proposal is active.'};}
     finally{busy=false;}

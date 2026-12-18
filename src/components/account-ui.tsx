@@ -15,10 +15,11 @@ export const kinds = {
 } as const;
 export const types = Object.keys(kinds) as AccountBalance['type'][];
 
+const integers=new Intl.NumberFormat('en-IN');
 export function money(paise: number | null) {
   if (paise === null) return 'Unknown';
   const digits = String(Math.abs(paise)).padStart(3, '0');
-  return `${paise < 0 ? '−' : ''}₹${Number(digits.slice(0, -2)).toLocaleString('en-IN')}.${digits.slice(-2)}`;
+  return `${paise < 0 ? '−' : ''}₹${integers.format(Number(digits.slice(0, -2)))}.${digits.slice(-2)}`;
 }
 
 export function AccountIcon({ type }: Pick<AccountBalance, 'type'>) {
@@ -42,8 +43,7 @@ export function useAccountRead<T>(read: () => Promise<T>) {
     setFailed(false);
     read().then(result => {
       if (ticket === request.current) setData(result);
-    }).catch(error => {
-      console.error(error);
+    }).catch(() => {
       if (ticket === request.current) setFailed(true);
     });
   }, [read]);

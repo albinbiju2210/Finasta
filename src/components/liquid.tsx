@@ -11,7 +11,7 @@ export function LiquidScene({ children }: { children: ReactNode }) {
   const { height, width } = useWindowDimensions();
   const target = useRef<ComponentRef<typeof View>>(null);
   return <Backdrop.Provider value={target}>
-    <BlurTargetView ref={target} pointerEvents="none" style={styles.sky}>
+    <BlurTargetView renderToHardwareTextureAndroid={Platform.OS === 'android'} ref={target} pointerEvents="none" style={styles.sky}>
       <Text accessible={false} importantForAccessibility="no" allowFontScaling={false} style={styles.grid}>
         {('.'.repeat(Math.ceil(width / 17)) + '\n').repeat(Math.ceil(height / 17))}
       </Text>

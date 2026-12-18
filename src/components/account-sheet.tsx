@@ -56,8 +56,7 @@ export function AccountSheet({ mode, account, onClose, onSaved }: SheetProps) {
         await createAccount(db, name.trim(), type, paise);
         onSaved('Account added.');
       }
-    } catch (cause) {
-      console.error(cause);
+    } catch {
       setError('Couldn’t save this change. Check the account and try again.');
       locked.current = false;
       setBusy(false);

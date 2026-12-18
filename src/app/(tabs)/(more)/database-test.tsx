@@ -13,6 +13,12 @@ import { allocateLoanPayment } from '@/core/loan-payment';
 import { recordCommitmentPayment } from '@/core/commitment-payments';
 import { allocateUnappliedPayment } from '@/core/commitment-payment-allocations';
 
+// Development probes can receive SQLite rows and raw errors. Emit the event only.
+const diagnostic = {
+  log(event:string,...details:unknown[]){ void details; console.log(event); },
+  error(event:string,...details:unknown[]){ void details; console.error(event); },
+};
+
 type TemporaryTable =
   | 'accounts'
   | 'transactions'
@@ -171,7 +177,7 @@ export default function DatabaseTestScreen() {
            LIMIT 1`
         );
 
-        console.log('Latest migration:', migration);
+        diagnostic.log('Latest migration:', migration);
 
         const migration4 = await db.getFirstAsync<{
           version: number;
@@ -182,7 +188,7 @@ export default function DatabaseTestScreen() {
            WHERE version = 4`
         );
 
-        console.log('MIGRATION 4:', migration4);
+        diagnostic.log('MIGRATION 4:', migration4);
 
         // Verify migration records are not duplicated.
         const migrationCount = await db.getFirstAsync<{
@@ -196,7 +202,7 @@ export default function DatabaseTestScreen() {
         if (migrationCount?.count === 1) {
           console.log('Integrity test passed: migration record is unique.');
         } else {
-          console.error(
+          diagnostic.error(
             'Migration test failed: unexpected migration count.',
             migrationCount
           );
@@ -251,7 +257,7 @@ export default function DatabaseTestScreen() {
               -100
             );
           } catch (error) {
-            console.log('TEST: Insert rejected by SQLite:', error);
+            diagnostic.log('TEST: Insert rejected by SQLite:', error);
             negativeLimitRejected = true;
           }
           console.log('TEST: Negative insert attempt finished');
@@ -1105,7 +1111,7 @@ export default function DatabaseTestScreen() {
            ORDER BY name`
         );
 
-        console.log('COMMITMENT SCHEMA:', commitmentSchema);
+        diagnostic.log('COMMITMENT SCHEMA:', commitmentSchema);
 
         // Verify database foreign-key integrity.
         const foreignKeyErrors = await db.getAllAsync<{
@@ -1118,7 +1124,7 @@ export default function DatabaseTestScreen() {
         if (foreignKeyErrors.length === 0) {
           console.log('Integrity test passed: foreign-key check clean.');
         } else {
-          console.error('Foreign-key integrity errors:', foreignKeyErrors);
+          diagnostic.error('Foreign-key integrity errors:', foreignKeyErrors);
         }
 
         // Verify SQLite database integrity.
@@ -1129,7 +1135,7 @@ export default function DatabaseTestScreen() {
         if (integrityResult?.integrity_check === 'ok') {
           console.log('Integrity test passed: SQLite database is healthy.');
         } else {
-          console.error('SQLite integrity check failed:', integrityResult);
+          diagnostic.error('SQLite integrity check failed:', integrityResult);
         }
 
         // Insert a temporary account.
@@ -1194,7 +1200,7 @@ export default function DatabaseTestScreen() {
           testLoanId
         );
 
-        console.log('TEMPORARY LOAN VERIFICATION:', loanRecord);
+        diagnostic.log('TEMPORARY LOAN VERIFICATION:', loanRecord);
 
         // Integration test: record a partial EMI payment safely.
         if (!loanRecord) {
@@ -1399,7 +1405,7 @@ export default function DatabaseTestScreen() {
             );
           }
 
-          console.log(
+          diagnostic.log(
             'MONTHLY DUE-DATE ADVANCEMENT TEST PASSED:',
             updatedDueDate.next_due_date
           );
@@ -1442,17 +1448,17 @@ export default function DatabaseTestScreen() {
             );
           }
 
-          console.log(
+          diagnostic.log(
             'MONTHLY DUE-DATE OVERRIDE TEST PASSED:',
             overriddenDueDate.next_due_date
           );
 
-          console.log(
+          diagnostic.log(
             'SECOND PARTIAL PAYMENT TEST PASSED:',
             secondPaymentResult
           );
 
-          console.log('PAYMENT SERVICE TEST PASSED:', paymentResult);
+          diagnostic.log('PAYMENT SERVICE TEST PASSED:', paymentResult);
         } finally {
           // Run-level cleanup owns registered temporary records.
         }
@@ -1593,7 +1599,7 @@ export default function DatabaseTestScreen() {
             throw new Error('Over-allocation was not rejected.');
           }
 
-          console.log('SPLIT EMI ALLOCATION TEST PASSED:', {
+          diagnostic.log('SPLIT EMI ALLOCATION TEST PASSED:', {
             firstAllocationPaise: firstAllocation.amountPaise,
             secondAllocationPaise: secondAllocation.amountPaise,
             remainingUnappliedPaise:
@@ -1627,7 +1633,7 @@ export default function DatabaseTestScreen() {
             );
           }
 
-          console.log('MANUAL ALLOCATION NEXT-INSTALLMENT TEST PASSED:', {
+          diagnostic.log('MANUAL ALLOCATION NEXT-INSTALLMENT TEST PASSED:', {
             manuallyCompletedInstallment: 2,
             nextPaymentInstallment: followUpPayment.installmentNumber,
           });
@@ -1751,7 +1757,7 @@ export default function DatabaseTestScreen() {
             );
           }
 
-          console.log(
+          diagnostic.log(
             'CUSTOM DUE-DATE MANUAL UPDATE TEST PASSED:',
             customDueDate.next_due_date
           );
@@ -1837,7 +1843,7 @@ export default function DatabaseTestScreen() {
               );
             }
 
-            console.log(
+            diagnostic.log(
               `${test.frequency.toUpperCase()} DUE-DATE TEST PASSED:`,
               savedDate.next_due_date
             );
@@ -1955,8 +1961,8 @@ export default function DatabaseTestScreen() {
           0
         );
 
-        console.log('REDUCING EMI:', reducingResult);
-        console.log('FLAT EMI:', flatResult);
+        diagnostic.log('REDUCING EMI:', reducingResult);
+        diagnostic.log('FLAT EMI:', flatResult);
 
         // Read the inserted account.
         const account = await db.getFirstAsync<{
@@ -2047,11 +2053,11 @@ export default function DatabaseTestScreen() {
       }
 
       if (testFailure) {
-        console.error('DATABASE TEST FAILED:', testFailure);
+        diagnostic.error('DATABASE TEST FAILED:', testFailure);
       }
 
       if (cleanupFailures.length > 0) {
-        console.error('DATABASE TEST CLEANUP FAILED:', cleanupFailures);
+        diagnostic.error('DATABASE TEST CLEANUP FAILED:', cleanupFailures);
       }
 
       if (active && (testFailure || cleanupFailures.length > 0)) {

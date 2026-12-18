@@ -23,8 +23,9 @@ async function record(s,text){
 test('natural variants, exact currency, dates, merchant and safe ambiguity',()=>{
  assert.equal(amount(parseCommand('Spent 2 lakh on fuel',day).amount),20000000);
  assert.equal(Object.keys(actions).length,23);
+ assert.equal(parseCommand('I spent 300 bucks on petrol.',day),undefined);
  assert.equal(parseCommand('another one',day,'Fuel').category,'Fuel');
- for(const input of ['Fuel cost me 300.','I spent 300 bucks on petrol.','Add 300 to fuel expenses.','I filled petrol for three hundred today.','pls spetn 300 on petorl']){
+ for(const input of ['Fuel cost me 300.','I spent 300 rupees on petrol.','Add 300 to fuel expenses.','I filled petrol for three hundred today.','pls spetn 300 on petorl']){
   const d=parseCommand(input,day);
   assert.equal(d.category.toLowerCase(),'fuel',input);
   assert.equal(amount(d.amount),30000);
