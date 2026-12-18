@@ -1,3 +1,4 @@
+import { days,pace } from './analysis';
 import type { Context } from './context';
 import { isValidDateOnly } from '../core/emi-dates';
 import type { Period } from './period';
@@ -55,8 +56,11 @@ export function insights(data:Context) {
       if(!s) { add('budgets',name,'Current period unavailable. Open Budgets to check the period.',{}); continue; }
       const near=s.limit>0 && s.remaining<=Math.floor(s.limit/5);
       const status=s.remaining<0?'Over budget':near?'At least 80% used':'Current budget';
-      add('budgets',name,status+' · includes rollover. Showing up to five active budgets.',
-        {Limit:s.limit,Spent:s.spent,Remaining:s.remaining},s.period,near || s.remaining<0);
+      const estimate=pace(s.spent,days(s.period.from,day),days(s.period.from,s.period.to));
+      const values:Values={Limit:s.limit,Spent:s.spent,Remaining:s.remaining};
+      if(estimate!==null)values['Estimated period spend']=estimate;
+      add('budgets',name,status+' · includes rollover. Through '+day+'. Estimate assumes unchanged daily pace. Up to five budgets.',
+        values,s.period,near || s.remaining<0);
     }
   }
   if(upcoming) {

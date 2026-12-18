@@ -6,26 +6,13 @@ import { listBudgetPeriods,getBudgetPeriodSummary } from '../core/budget-workflo
 import { getAccountTransfers } from '../core/account-transfers';
 import { getAccountBalances } from '../core/account-balances';
 import { readCard } from '../core/card-service';
-import { financeGroups } from '../core/financial-analytics';
-import { signedTotal } from '../core/report-source';
-import { shift,windowFor } from './period';
+import { shift } from './period';
 import { rupees,same } from './operations';
 
-export type ReadResult={message:string;category?:string};
+export type ReadResult={message:string};
 export async function query(db:DB,question:string,day:string):Promise<ReadResult|undefined>{
   const s=question.toLowerCase().replace(/[?.!]+$/,'');
   const daily=/\byesterday\b/.test(s)?shift(day,-1):/\btoday\b/.test(s)?day:undefined;
-  const when=daily?{from:daily,to:daily}:windowFor(day,s.includes('last month')?'Last month':'Month to date');
-  const spending=s.match(/^how much (?:did i spend|have i spent) on (.+?)(?: this month| last month| today| yesterday)?$/);
-  if(spending){
-    const list=await db.getAllAsync<{id:string;name:string}>("SELECT id,name FROM categories WHERE type='expense'");
-    const matches=list.filter(c=>same(c.name,spending[1]));
-    if(matches.length!==1)return {message:'Choose a unique expense category from Activity.'};
-    const category=matches[0];
-    const groups=await financeGroups(db,when.from,when.to,false);
-    const total=groups.filter(g=>g.category===category.id&&g.kind==='expense').reduce((sum,g)=>signedTotal(sum,g.amount),0);
-    return {message:category.name+' · '+when.from+' to '+when.to+' · reported spending '+rupees(total),category:category.name};
-  }
   const budget=s.match(/^how much of (?:my )?(.+?) budget is left$/);
   if(budget){
     const lines:string[]=[];

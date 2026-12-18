@@ -1,4 +1,5 @@
 import { parseAmount } from '../components/transaction-model';
+import { interpret,relativeDates } from './language';
 import { shift } from './period';
 
 export const actions = {
@@ -36,7 +37,7 @@ const money=/((?:₹|rs\.?|inr)?\s*\d[\d,]*(?:\.\d+)?)/gi;
 const dateWords=/\b(?:today|yesterday|on \d{4}-\d\d-\d\d|\d{4}-\d\d-\d\d)\b/gi;
 
 export function parseCommand(input:string,day:string,previousCategory?:string):Draft|undefined {
-  let text=normalize(input);
+  let text=interpret(normalize(input),day).text;
   if(!text || /[?;]|\b(if|maybe|not|never|hypothetically|suppose|pretend|unless|considering|tomorrow|next|last month|last week|could|would|might|should|please don't|or|and|instead|hypothetical|plan to)\b/i.test(text)) return;
   const note=text.match(/\s+note:\s*(.+)$/i);
   if(note)text=text.slice(0,note.index);
@@ -99,21 +100,24 @@ export function parseCommand(input:string,day:string,previousCategory?:string):D
   if(/\b(?:back|principal|collection|reimbursed|advance|repaid|repay|savings?|deposit|settled|payment|cashback)\b/i.test(base))return;
   if(/\b(?:expense|spent)\b/i.test(base)&&income)return;
   if(!income && !/^(i )?(spent|paid|expense)\b|^add\b.*\b(expense|another)\b|^(?:₹\s*)?\d[\d,.]* for /i.test(base))return;
-  const desc=tail(base.replace(/^(?:i )?(spent|paid|expense|add|received|earned)\b/i,''));
-  return make(income?'income':'expense',{description:desc||undefined,
+  const merchant=base.match(/\s+at (.+)$/i);
+  const desc=tail((merchant?base.slice(0,merchant.index):base).replace(/^(?:i )?(spent|paid|expense|add|received|earned)\b/i,''));
+  return make(income?'income':'expense',{description:merchant?.[1]||desc||undefined,
     category:desc||(/another/i.test(base)?previousCategory:undefined),account:account?.[1]});
 }
 
 export function patch(text:string,day:string):Partial<Draft>|undefined {
-  const s=normalize(text);
+  const s=relativeDates(normalize(text),day).replace(/^actually[, ]+/i,'').replace(/^(make|change) the previous one/i,'$1 it');
   const key=fields.find(f=>s.toLowerCase().startsWith(f+':'));
   if(key){
     const value=text.slice(key.length+1).trim();
     return {[key]:key==='date'&&/^(today|yesterday)$/i.test(value)?dayOf(value,day):value};
   }
   const use=s.match(/^(?:(?:actually )?make (?:it|that) (.+?) and )?use (?:my )?(.+?)(?: account)?(?: instead)?$/i);
-  if(use)return {account:use[2],...(use[1]?{amount:use[1]}:{})};
+  if(use&&!/^use (category|merchant|description|method|note) /i.test(s))return {account:use[2],...(use[1]?{amount:use[1]}:{})};
   const value=s.match(/^(?:actually[ ,]+)?(?:make (?:that|it)|change (?:that|it) to) (.+)$/i);
-  if(value)return {amount:value[1]};
+  if(value)return {amount:interpret(value[1],day).text||value[1]};
+  const field=s.match(/^(?:use|change|set) (category|merchant|description|method|note)(?: to)? (.+)$/i);
+  if(field)return {[field[1].toLowerCase()==='merchant'?'description':field[1].toLowerCase()]:field[2]};
   if(/^(?:no,? )?(?:it was )?(yesterday|today|\d{4}-\d\d-\d\d)$/i.test(s))return {date:dayOf(s,day)};
 }

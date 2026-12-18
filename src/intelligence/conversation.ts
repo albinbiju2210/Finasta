@@ -1,7 +1,7 @@
 import type { Insight } from './insights';
 
 export type Turn = {
-  question:string; message?:string; asked:number; answered:number; response:Insight[]|null;
+  pending?:boolean;suggestions?:string[];question:string; message?:string; asked:number; answered:number; response:Insight[]|null;
 };
 type Thread = { id:number; turns:Turn[] };
 export type Session = { current:number; threads:Thread[] };

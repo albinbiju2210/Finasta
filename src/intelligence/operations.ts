@@ -92,7 +92,9 @@ export async function prepare(db:DB,d:Draft,id:string,today:string) {
     if(type==='expense')await requireOpenSpending(db,input.occurredAt,old?.id);
     if(old&&!n&&!d.method&&!d.date&&!d.account&&!d.category&&d.note===undefined&&!d.description)
       need('amount','What should change? Enter the new amount or use note:, method: or date:.');
-    return action([...(selected?['Before · '+selected.name+' · '+selected.id]:[]),
+    const duplicate=!old&&await db.getFirstAsync(`SELECT id FROM transactions WHERE type=? AND account_id=? AND category_id=? AND amount_paise=?
+      AND substr(occurred_at,1,10)=? LIMIT 1`,type,a.id,category.id,input.amountPaise,input.occurredAt.slice(0,10));
+    return action([...(duplicate?['Possible duplicate · same account, category, amount and day. Confirm only if separate.']:[]),...(selected?['Before · '+selected.name+' · '+selected.id]:[]),
       type+' · '+rupees(input.amountPaise)+' · '+input.occurredAt.slice(0,10),a.name+' · '+category.name,
       input.description,method,input.notes??''].filter(Boolean),[input,old],async()=>{
       if(!old)return submit(db,{kind:'entry',input});

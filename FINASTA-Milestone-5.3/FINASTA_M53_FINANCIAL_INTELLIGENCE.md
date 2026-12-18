@@ -1,0 +1,7 @@
+# Evidence and estimates
+- Spending trends and Compare categories use financeGroups over the previous calendar month and current month to date. Both boundaries and the partial period are shown. Named pairs use “Compare food and fuel”. The existing unusual-spending comparison uses the prior equal number of days and a 25% threshold.
+- Category drill-down uses the verified v8 reporting view and shared EXPENSE_AMOUNT_SQL with the same category and date range. Refunds and reversals keep their signs. Values are reported amounts, which can differ from the account movement.
+- Budgets show actual usage and a straight-line estimate using elapsed inclusive days and full period length. BigInt multiplication and division round down to paise. Unsafe and negative estimates are omitted. No new budget period is created.
+- Savings projections use the authoritative adjusted balance. A scenario repeats the previous full month’s contributions once. Goals with adjustments or no positive baseline receive no estimate. This scenario does not schedule a payment.
+- Recurring expenses require matching description, amount, account and category in three calendar months including this month. Only positive ordinary non-card rows qualify. Repetition is a signal, never a subscription diagnosis.
+- Existing cash flow, upcoming scheduled commitments, EMI, card, debt and account readers remain authoritative. Unknown liabilities stay unknown. No change to interest, principal, transfer, EMI or savings rules.

@@ -11,6 +11,8 @@ import { createSession, type Proposal } from '@/intelligence/session';
 import { questions } from '@/intelligence/context';
 import { empty, update, type Turn } from '@/intelligence/conversation';
 import type { Insight } from '@/intelligence/insights';
+import { readHistory,storeHistory } from '@/intelligence/chat-store';
+import { recover,snapshot } from '@/intelligence/history';
 import { windows } from '@/intelligence/period';
 
 const sources = {flow:'Analytics',accounts:'Accounts',personal:'Debts & Receivables',
@@ -35,7 +37,7 @@ function Answer({turn}:{turn:Turn}) {
     <Text style={ui.meta}>You · {stamp(turn.asked)}</Text>
     <Text style={ui.heading}>{turn.question}</Text>
     <Text style={ui.meta}>FINASTA · Local · {stamp(turn.answered)}</Text>
-    {turn.message?<GlassCard><Text accessibilityLiveRegion="polite" style={ui.body}>{turn.message}</Text></GlassCard>:turn.response?<Cards items={turn.response}/>:<GlassCard>
+    {turn.message?<GlassCard><Text style={ui.meta}>{turn.message.startsWith('Saved ·')?'Completed':turn.message.startsWith('Save not confirmed')?'Check before retrying':turn.pending?'Review only':'Local response'}</Text><Text accessibilityLiveRegion="polite" style={ui.body}>{turn.message}</Text></GlassCard>:turn.response?<Cards items={turn.response}/>:<GlassCard>
       <Text style={ui.body}>I can only answer the supported summaries below. Choose a question or try “spending”. No action was taken.</Text>
     </GlassCard>}
   </View>;
@@ -50,7 +52,19 @@ export default function AssistantScreen(){
 
   useEffect(()=>()=>engine.reset(),[engine]);
   function abandon(){engine.reset();review(undefined);}
-  const [session,dispatch]=useReducer(update,empty());
+  const [initial]=useState(()=>{
+    try{
+      const value=readHistory();
+      return {state:value===null?empty():recover(value),keep:value!==null,error:false};
+    }catch{return {state:empty(),keep:false,error:true};}
+  });
+  const [session,dispatch]=useReducer(update,initial.state);
+  const [retain,keep]=useState(initial.keep);
+  const [storageError,warn]=useState(initial.error);
+  const [executing,execute]=useState(false);
+  useEffect(()=>{
+    if(retain)try{storeHistory(snapshot(session));}catch{queueMicrotask(()=>warn(true));}
+  },[session,retain]);
   const [draft,edit]=useState('');
   const [period,select]=useState<WindowName>('Month to date');
   const [busy,setBusy]=useState(true);
@@ -89,16 +103,17 @@ export default function AssistantScreen(){
     askDelete(false);
     scroll.current?.scrollTo({y:0});
     try {
-      const reply=await engine.send(question,period,expected);
+      execute(/^confirm\b/i.test(question));
+      const reply=await engine.input({source:'text',text:question},period,expected);
       review(reply.proposal);
-      dispatch({type:'answer',turn:{question:label??question,asked,message:reply.message,response:reply.response??null,answered:Date.now()}});
+      dispatch({type:'answer',turn:{pending:!!reply.proposal&&!reply.response,suggestions:reply.suggestions,question:label??question,asked,message:reply.message,response:reply.response??null,answered:Date.now()}});
       if(reply.reference){
         setPreview([]);
         try{setPreview(await assistant.answer(questions.summary,period)??[]);}catch{fail(true);}
       }
       edit('');
     } catch { fail(true); edit(question); }
-    finally { lock.current=false; setBusy(false); }
+    finally { execute(false);lock.current=false; setBusy(false); }
   }
 
   return <GlassScreen>
@@ -125,14 +140,17 @@ export default function AssistantScreen(){
       </FinancialSummaryCard>
       {help && <GlassCard>
         <Text style={ui.heading}>Things to try</Text>
-        <Text style={ui.body}>{['Show my last five transactions','Add 1500 salary received','Change yesterday’s fuel expense to 350',
+        <Text style={ui.body}>{['Fuel cost me 300','How much did I spend on food this month?','What about last month?','Show me the transactions','Show my last five transactions','Add 1500 salary received','Change yesterday’s fuel expense to 350',
           'Transfer 500 from Bank to Cash','Set my food budget to 4000','Create a savings goal of 25000','Add 500 to emergency savings',
           'I paid 4356 for my bike EMI','I borrowed 2000 from Joshua','Sarath returned 255','I paid 1000 towards my credit card'].join('\n')}</Text>
         <Text style={ui.meta}>Use your own names. New postings default to today. Review every detail. Recording a payment here never sends money.</Text>
       </GlassCard>}
       {manage && <GlassCard>
-        <Text style={ui.heading}>Session chats</Text>
-        <Text style={ui.meta}>Up to five chats, ten exchanges each. Leaving this screen clears them.</Text>
+        <Text style={ui.heading}>Local chats</Text>
+        <Text style={ui.meta}>Five chats · ten exchanges each. Optional history includes financial details in local app or browser storage, without extra encryption. No active proposals are restored.</Text>
+        <Action light disabled={busy} label={retain||storageError?'Turn off and erase history':'Keep history on this device'} onPress={()=>{
+          try{if(retain||storageError){storeHistory(null);keep(false);}else keep(true);warn(false);}catch{warn(true);}
+        }}/>
         {session.threads.map(t=><GlassChoice key={t.id} selected={session.current===t.id}
           label={'Chat '+t.id+' · '+(t.turns[0]?.question.slice(0,26)??'Empty')}
           onPress={()=>{abandon();dispatch({type:'select',id:t.id});show(false);edit('');expand(false);}}/>)}
@@ -145,6 +163,8 @@ export default function AssistantScreen(){
           }}/>
         </View>
       </GlassCard>}
+      {storageError&&<Text accessibilityRole="alert" style={ui.error}>History storage failed. Check Chats to erase saved copies.</Text>}
+      {busy&&<Text accessibilityLiveRegion="polite" style={ui.meta}>{executing?'Checking confirmation and saving…':'Checking local records…'}</Text>}
       {busy && <ActivityIndicator accessibilityLabel="Processing locally" color={palette.text}/>}
       {failed && <Text accessibilityRole="alert" style={ui.error}>Couldn’t verify local data. Try asking again.</Text>}
       {latest && <Answer turn={latest}/>}
@@ -162,13 +182,14 @@ export default function AssistantScreen(){
         <View style={ui.row}>{proposal.editable.map(key=><GlassChoice key={key} label={key} selected={false}
           disabled={busy} onPress={()=>{edit(key+': ');scroll.current?.scrollTo({y:0});}}/>)}</View>
       </GlassCard>}
+      {!latest&&!busy&&<Text style={ui.body}>Start with a question or prepare an expense. Nothing is posted until you confirm.</Text>}
       <Text style={ui.heading}>Suggested questions</Text>
-      <View style={ui.row}>{Object.values(questions).map(q=>
+      <View style={ui.row}>{[...(latest?.suggestions??[]),'Compare categories','Recurring expenses','Savings projections',...Object.values(questions)].filter((q,i,a)=>a.indexOf(q)===i).map(q=>
         <GlassChoice key={q} label={q} selected={false} disabled={busy} onPress={()=>void send(q)}/>)}</View>
       {(!latest||latest.message?.startsWith('Saved ·')) && !!preview.length && <><Text style={ui.heading}>Your overview</Text><Cards items={preview}/></>}
       {thread.turns.length>1 && <Action light label={older?'Hide earlier messages':'Earlier messages'} onPress={()=>expand(!older)}/>}
       {older && thread.turns.slice(1).map(t=><Answer key={t.asked} turn={t}/>)}
-      <Text style={ui.meta}>Answers are snapshots. Ask again for updated figures. Chats are cleared when you leave.</Text>
+      <Text style={ui.meta}>Answers are snapshots. Ask again for updated figures. {retain?'History kept locally.':'History off.'} Unconfirmed drafts expire after five minutes or on exit.</Text>
     </ScrollView>
   </GlassScreen>;
 }
