@@ -18,7 +18,7 @@ test('composer keeps keystrokes out of the financial screen and respects session
  let saved=null,denyErase=false;
  const mocks={
  react:React,'react/jsx-runtime':require('react/jsx-runtime'),
- 'react-native':{Keyboard:{dismiss(){}},Text:none,View:group,ScrollView:group,ActivityIndicator:none},
+ 'react-native':{Platform:{OS:'android'},Keyboard:{dismiss(){}},Text:none,View:group,ScrollView:group,ActivityIndicator:none},
  'expo-router':{useRouter:()=>({})},'expo-sqlite':{useSQLiteContext:()=>db},
  'expo-crypto':{getRandomBytesAsync:async n=>require('node:crypto').randomBytes(n)},'@/components/account-ui':{ui:{},Action:p=>{actions[p.label]=p;return null}},
  '@/components/glass':{GlassCard:group,FinancialSummaryCard:group,GlassScreen:p=>{top++;return p.children},GlassChoice:()=>{choices++;return null},GlassInput:p=>{if(p.secureTextEntry)fields[p.accessibilityLabel]=p;else {editor++;input=p;}return null}},

@@ -67,12 +67,26 @@ export default function RootLayout() {
   return Platform.OS === 'web' ? <BrowserDatabaseGate /> : <AppDatabase />;
 }
 
+// A remount must never borrow the previous provider's live transaction.
+// Expo publishes the handle to descendants only after onInit resolves.
+const androidConnection = Platform.OS === 'android' ? { useNewConnection: true } : undefined;
+async function prepareProvider(db: Parameters<typeof initializeDatabase>[0]) {
+  try {
+    await initializeDatabase(db);
+  } catch (error) {
+    // SDK 58 only stores the provider ref after successful initialization.
+    if (androidConnection) await db.closeAsync().catch(() => undefined);
+    throw error;
+  }
+}
+
 function AppDatabase() {
   const [generation, setGeneration] = useState(0);
   return (
     <SQLiteProvider
       databaseName={DATABASE_NAME}
-      onInit={initializeDatabase}
+      options={androidConnection}
+      onInit={prepareProvider}
       onError={failStartup}
     >
       <ThemeProvider

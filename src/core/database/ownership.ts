@@ -42,8 +42,27 @@ export function statement(db: DB, sql: string, ...args: SQLiteBindValue[]) {
 // Only the outer promise represents a commit. Pass tx to every nested service.
 export async function transaction<T>(db: DB, task: (tx: DB) => Promise<T>): Promise<T> {
   if (root(db) !== db) return task(db);
+  return scoped(db, db.withTransactionAsync.bind(db), task);
+}
+
+// Startup must reserve the owner BEFORE setting connection pragmas. Calling
+// the wrapped withTransactionAsync from inside that reservation would deadlock.
+let startupTail = Promise.resolve();
+export function initializeOwned(db: DB, setup: (begin: (task: (tx: DB) => Promise<void>) => Promise<void>) => Promise<void>) {
+  install(db);
+  const owner = owners.get(db)!;
+  // Expo may return distinct wrappers for the same native connection. Serialize
+  // the short bootstrap phase across handles, never the normal application reads.
+  const pending = Promise.all([startupTail, owner.tail]).then(() =>
+    setup(task => scoped(db, owner.transaction, task))
+  );
+  startupTail = owner.tail = pending.then(() => undefined, () => undefined);
+  return pending;
+}
+
+async function scoped<T>(db: DB, begin: DB['withTransactionAsync'], task: (tx: DB) => Promise<T>): Promise<T> {
   let result!: T;
-  await db.withTransactionAsync(async () => {
+  await begin(async () => {
     const scope = { active: true, root: db };
     const tx = new Proxy(db, {
       get(target, prop) {

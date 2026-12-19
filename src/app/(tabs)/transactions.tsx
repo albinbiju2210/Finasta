@@ -7,7 +7,7 @@ import { GlassScreen, GlassInput, FinancialSummaryCard } from '@/components/glas
 import { useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { SymbolView } from 'expo-symbols';
-import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
 import { Action, money, ui, useAccountRead } from '@/components/account-ui';
 import { activityView, all, loadActivity, period, validDay, type Entry, type Filters } from '@/components/transaction-model';
@@ -19,11 +19,11 @@ function dateTitle(day: string) {
   return new Date(day + 'T12:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-function Row({ item, open }: { item: Entry; open: () => void }) {
+const Row = memo(function Row({ item, open }: { item: Entry; open: (entry: Entry) => void }) {
   const income = item.type === 'income';
   const icon = icons[item.category_id as keyof typeof icons] ?? (income ? 'south_west' : 'north_east');
   return (
-    <Pressable accessibilityRole="button" onPress={open} style={({ pressed }) => [ui.card, s.row, pressed && ui.dim]}><Lens layer="row" />
+    <Pressable accessibilityRole="button" onPress={() => open(item)} style={({ pressed }) => [ui.card, s.row, pressed && ui.dim]}><Lens layer="row" />
       <View style={[ui.icon, income ? s.inflow : s.outflow]}>
         <SymbolView name={{ android: icon, web: icon, ios: income ? 'arrow.down.left' : 'arrow.up.right' }}
           tintColor={income ? c.success : c.danger} size={21} />
@@ -42,7 +42,7 @@ function Row({ item, open }: { item: Entry; open: () => void }) {
       </View>
     </Pressable>
   );
-}
+});
 
 export default function TransactionsScreen() {
   const db = useSQLiteContext();
@@ -54,6 +54,11 @@ export default function TransactionsScreen() {
   const [message, setMessage] = useState('');
   const list = useRef<SectionList<Entry>>(null);
   const appliedSearch = useDeferredValue(search);
+  const pendingSearch = search !== appliedSearch;
+  const open = useCallback((entry: Entry) => {
+    if (!pendingSearch) setSheet(entry);
+  }, [pendingSearch]);
+  const renderRow = useCallback(({ item }: { item: Entry }) => <Row item={item} open={open} />, [open]);
   const view = useMemo(() => activityView(data?.entries ?? [], filters, appliedSearch), [data, filters, appliedSearch]);
   useFocusEffect(useCallback(() => { setMessage(''); }, []));
   const reset = () => { setFilters(all); setSearch(''); setMessage(''); };
@@ -131,7 +136,7 @@ export default function TransactionsScreen() {
           </PageHeader>
         </View>}
         renderSectionHeader={({ section }) => <Text style={s.day}>{dateTitle(section.title)}</Text>}
-        renderItem={({ item }) => <Row item={item} open={() => {if(search===appliedSearch)setSheet(item);}} />}
+        renderItem={renderRow}
         ListEmptyComponent={<View style={[ui.card, ui.center]}><Lens layer="row" />
           <Text style={ui.heading}>{filtered ? 'No matching transactions' : 'No transactions yet'}</Text>
           <Text style={ui.body}>{filtered ? 'Change your search or reset the filters.' : 'Use + Add to record income or spending.'}</Text>

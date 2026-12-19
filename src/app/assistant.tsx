@@ -1,5 +1,5 @@
 import { useImperativeHandle, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Keyboard, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Platform, ScrollView, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { Action, money, ui } from '@/components/account-ui';
@@ -201,7 +201,7 @@ export default function AssistantScreen(){
   }
 
   return <GlassScreen>
-    <ScrollView {...pageScrollProps} ref={scroll} contentContainerStyle={ui.page} keyboardShouldPersistTaps="handled">
+    <ScrollView {...pageScrollProps} removeClippedSubviews={Platform.OS === 'android'} ref={scroll} contentContainerStyle={ui.page} keyboardShouldPersistTaps="handled">
       <PageHeader leading={<Text accessibilityRole="header" style={ui.title}>FINASTA AI</Text>}>
         <GlassChoice label="‹ Back" selected={false} onPress={()=>router.canGoBack()?router.back():router.replace('/')}/>
       </PageHeader>

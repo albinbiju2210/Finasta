@@ -1,0 +1,9 @@
+# Initialization and regression coverage
+
+src/app/_layout.tsx supplies stable Android-only useNewConnection options. Each mount has a private connection. Failed initialization closes the unpublished Android handle and propagates the original error. Successful provider cleanup stays with Expo. Children wait for onInit. No background restart handler, silent repair, swallowed initialization failure or automatic retry was added.
+
+src/core/database/index.ts checks the file identity and coalesces concurrent calls on the same object. initializeOwned in ownership.ts reserves both startup and owner queues synchronously before foreign_keys is enabled. It enters the original transaction once, avoiding a recursive wait on the same queue. Nested migration helpers reuse the scoped transaction. Schema and ledger checks precede commit. Only successful commit publishes v8. Failure blocks owned postings, releases the startup queue and permits an explicit verified retry. Serialization covers initialization within one JS runtime. Ordinary reads are not globally serialized. Raw SQLite callers outside the provider and owner API must still respect readiness.
+
+`node --test tests/startup56.test.cjs` passed 3/3 on isolated SQLite. Assertions cover promise identity and ordered commits across two wrappers, an immediately queued real posting with nested scope, interruption before commit with v6 rollback and blocked posting, successful retry, preserved account row, empty foreign_key_check and integrity_check = ok. The full suite also exercises abrupt process exit after a migration marker and mid-restore. No simulated interruption is counted as an Android kill at a known SQL statement.
+
+A separate burst of 64 requests across 32 wrappers on one memory connection fulfilled 64/64. Exactly eight migration rows remained at v8, integrity_check returned ok and foreign_key_check returned no rows. This probe is outside the 249-test count.

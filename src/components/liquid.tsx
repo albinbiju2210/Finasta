@@ -45,7 +45,9 @@ export function Lens({ layer = 'control' }: { layer?: LiquidLayer }) {
   return <View pointerEvents="none" style={shape}>
     {canBlur && <BlurView style={StyleSheet.absoluteFill} tint="light" intensity={blur * 5}
       blurTarget={target} blurMethod="dimezisBlurViewSdk31Plus" />}
-    <View style={[styles.film, layer === 'segment' && styles.segment, { borderRadius: radius, backgroundColor: surface }]} />
+    {/* Cache only fixed decorative pixels. Keep the backdrop sample and controls live. */}
+    <View renderToHardwareTextureAndroid={Platform.OS === 'android' && (layer === 'row' || layer === 'choice' || layer === 'control')}
+      style={[styles.film, layer === 'segment' && styles.segment, { borderRadius: radius, backgroundColor: surface }]} />
   </View>;
 }
 

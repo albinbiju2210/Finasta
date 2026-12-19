@@ -1,4 +1,4 @@
-import { install, transaction } from './ownership';
+import { initializeOwned } from './ownership';
 import { setState } from '../report-source';
 import { cardDDL } from './cards';
 import { validateLedger, applyPersonalMigration, checkKeys, diagnose, personalVersion } from './personal';
@@ -23,31 +23,32 @@ async function initialize(database: SQLiteDatabase) {
   if (file !== undefined && file !== ':memory:' && file !== DATABASE_NAME) {
     throw new Error('Unexpected FINASTA database path. No migration attempted.');
   }
-  install(database);
-  setState(database, 'starting');
-  try {
-    // SQLite ignores foreign_keys changes inside a transaction.
-    await database.execAsync('PRAGMA foreign_keys = ON');
-    await transaction(database, async tx => {
-      await checkKeys(tx);
-      const version = await sourceVersion(tx);
-      // Never reseed or repair an existing v6/v7 database before inspecting it.
-      if (version < 6) await initializeLegacy(tx);
-      if (version < personalVersion) await applyPersonalMigration(tx);
-      if (version < 8) {
-        await validateLedger(tx,7);
-        await tx.execAsync(cardDDL);
-        await tx.runAsync('INSERT INTO schema_migrations(version,name) VALUES (?,?)',8,versions[7]);
-      }
-      const result = await diagnose(tx);
-      if (!result.ok) throw new Error(result.issue);
-      await verifyBacking(database);
-    });
-    setState(database, CURRENT_SCHEMA_VERSION);
-  } catch (error) {
-    setState(database, 'failed');
-    throw error;
-  }
+  return initializeOwned(database, async begin => {
+    setState(database, 'starting');
+    try {
+      // SQLite ignores foreign_keys changes inside a transaction.
+      await database.execAsync('PRAGMA foreign_keys = ON');
+      await begin(async tx => {
+        await checkKeys(tx);
+        const version = await sourceVersion(tx);
+        // Never reseed or repair an existing v6/v7 database before inspecting it.
+        if (version < 6) await initializeLegacy(tx);
+        if (version < personalVersion) await applyPersonalMigration(tx);
+        if (version < 8) {
+          await validateLedger(tx,7);
+          await tx.execAsync(cardDDL);
+          await tx.runAsync('INSERT INTO schema_migrations(version,name) VALUES (?,?)',8,versions[7]);
+        }
+        const result = await diagnose(tx);
+        if (!result.ok) throw new Error(result.issue);
+        await verifyBacking(database);
+      });
+      setState(database, CURRENT_SCHEMA_VERSION);
+    } catch (error) {
+      setState(database, 'failed');
+      throw error;
+    }
+  });
 }
 
 async function sourceVersion(db: SQLiteDatabase) {
