@@ -7,21 +7,27 @@ import { liquid, type LiquidLayer } from '@/constants/theme';
 type Target = RefObject<ComponentRef<typeof View> | null>;
 const Backdrop = createContext<Target | undefined>(undefined);
 
-export function LiquidScene({ children }: { children: ReactNode }) {
+const CacheGlass = createContext(false);
+
+export function LiquidScene({ children, cacheGlass = false }: { children: ReactNode; cacheGlass?: boolean }) {
   const { height, width } = useWindowDimensions();
   const target = useRef<ComponentRef<typeof View>>(null);
+  const local = cacheGlass && Platform.OS === 'android' && Number(Platform.Version) >= 31;
+  const Canvas = local ? View : BlurTargetView;
   return <Backdrop.Provider value={target}>
-    <BlurTargetView renderToHardwareTextureAndroid={Platform.OS === 'android'} ref={target} pointerEvents="none" style={styles.sky}>
+    <Canvas renderToHardwareTextureAndroid={Platform.OS === 'android'} ref={target} pointerEvents="none" style={styles.sky}>
       <Text accessible={false} importantForAccessibility="no" allowFontScaling={false} style={styles.grid}>
         {('.'.repeat(Math.ceil(width / 17)) + '\n').repeat(Math.ceil(height / 17))}
       </Text>
-    </BlurTargetView>
-    {children}
+    </Canvas>
+    <CacheGlass.Provider value={local}>{children}</CacheGlass.Provider>
   </Backdrop.Provider>;
 }
 
 export function Lens({ layer = 'control' }: { layer?: LiquidLayer }) {
   const target = useContext(Backdrop);
+  const cache = useContext(CacheGlass);
+  const [fits, setFits] = useState(false);
   const [reduced, setReduced] = useState(false);
   useEffect(() => {
     if (Platform.OS !== 'ios') return;
@@ -40,18 +46,37 @@ export function Lens({ layer = 'control' }: { layer?: LiquidLayer }) {
   // Android's blur can return a much darker sample than the light dot field.
   // Composite a diffuse white film over that sample before the highlights.
   const surface = Platform.OS === 'android' && canBlur
-    ? layer === 'segment' ? 'rgba(255,255,255,0.97)' : 'rgba(255,255,255,0.90)'
+    ? layer === 'segment' ? 'rgba(255,255,255,0.97)' : cache ? 'rgba(237,237,239,0.90)' : 'rgba(255,255,255,0.90)'
     : canBlur ? tint : layer === 'segment' ? liquid.reflection : liquid.fallback;
-  return <View pointerEvents="none" style={shape}>
-    {canBlur && <BlurView style={StyleSheet.absoluteFill} tint="light" intensity={blur * 5}
+  const lens = <View pointerEvents="none" style={cache ? [shape, styles.inset] : shape}>
+    {cache && <View style={styles.sample}>
+      <Text accessible={false} importantForAccessibility="no" allowFontScaling={false}
+        style={[styles.grid, styles.sampleDots, { filter: [{ blur }] }]}>{dots}</Text>
+    </View>}
+    {!cache && canBlur && <BlurView style={StyleSheet.absoluteFill} tint="light" intensity={blur * 5}
       blurTarget={target} blurMethod="dimezisBlurViewSdk31Plus" />}
-    {/* Cache only fixed decorative pixels. Keep the backdrop sample and controls live. */}
-    <View renderToHardwareTextureAndroid={Platform.OS === 'android' && (layer === 'row' || layer === 'choice' || layer === 'control')}
+    {/* Avoid a second hardware layer inside a cached lens. */}
+    <View renderToHardwareTextureAndroid={!cache && Platform.OS === 'android' && (layer === 'row' || layer === 'choice' || layer === 'control')}
       style={[styles.film, layer === 'segment' && styles.segment, { borderRadius: radius, backgroundColor: surface }]} />
+  </View>;
+  if (!cache) return lens;
+  // Only the static dot field is behind this lens. Keep live content and
+  // interaction outside its texture. Include the shadow in the layer bounds.
+  return <View pointerEvents="none" style={styles.extent} renderToHardwareTextureAndroid={fits}
+    onLayout={({ nativeEvent: { layout } }) => setFits(layout.height <= 480 && layout.width <= 640)}>
+    {lens}
   </View>;
 }
 
+// The only Android backdrop in these scenes is a repeating 17 dp grid.
+// Sample the same pattern locally so scrolling does not invalidate a
+// screen-sized blur target. RenderEffect blurs the sample under the film.
+const dots = ('.'.repeat(42) + '\n').repeat(32);
 const styles = StyleSheet.create({
+  sample: { ...StyleSheet.absoluteFill, backgroundColor: liquid.base },
+  sampleDots: { left: -10, top: -10, right: -10, bottom: -10, width: 'auto' },
+  extent: { position: 'absolute', top: -20, bottom: -20, left: -20, right: -20 },
+  inset: { top: 20, bottom: 20, left: 20, right: 20 },
   sky: { ...StyleSheet.absoluteFill, overflow: 'hidden', backgroundColor: liquid.base },
   grid: { position: 'absolute', width: '110%', left: 7, fontSize: 8, lineHeight: 17,
     letterSpacing: 12, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: '#98989a' },

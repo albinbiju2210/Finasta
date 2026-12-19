@@ -1,0 +1,11 @@
+# Financial and AI checks
+
+No service, formula, schema, migration, calendar or classification changed. Every F55 check used the same v8 synthetic ledger. Available ₹1,305, income ₹2,000, spending ₹500, net ₹1,500, debt ₹320 and unknown credit outstanding were preserved. No financial writes or backup replacement requested on F55.
+
+The full regression run includes tests/advanced-ai.test.cjs asserting 23 registered actions as well as workflow cases covering income, expenses, edits, corrections and reversal history, budget rules, savings and withdrawals, transfers, loans, EMI allocations and payment edits, credit settlements and refunds, interest and principal separation, historical reports, paise arithmetic and unknowns. Session coverage includes proposal review, expiry, duplicate confirmation and stale proposals. Protected chats, deletion, currency rejection and intent ambiguity were included. This was desktop coverage. The phone tests sampled these capabilities rather than invoking every action.
+
+The disposable F57 database opened with ₹20,000 cash less ₹1,000 expenses. Reversal after correction left ₹20,000 − ₹999 = ₹19,001. These are synthetic amounts. Test instrumentation inserts 1000 rows only if no account exists and only after an exact isolated SQLite suffix check. No seed or filename override is part of the committed application.
+
+On Android, Settings created and verified FINASTA-2026-12-19T13-50-23-727Z.json before the edit. SHA-256 c5c8c8adf72155cbbea268c374d48ed8d2819a85911eed7039d38561a01d3b84. This encrypted disposable file remains in the M4Core18 test folder. No passwords, backup files or raw phone data were staged.
+
+The harness rechecked both the installed application hash and backup digest, inspected the encrypted v8 preview (one account, 1000 transactions, zero transfers) and approved replacement only in local.finasta.f57. The app displayed Restore complete. A cold restart reconciled the original ₹19,000 available, ₹1,000 expenses and 1000 records after the divergent edit and reversal. F55 remained separate. The Android evidence consists of application validations, UI, digests and reconciled values. No private handset database extraction or direct SQL shell inspection was attempted.

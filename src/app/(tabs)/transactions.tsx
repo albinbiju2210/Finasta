@@ -81,7 +81,7 @@ export default function TransactionsScreen() {
   );
 
   return (
-    <GlassScreen tab edges={['top', 'left', 'right']}>
+    <GlassScreen cacheGlass tab edges={['top', 'left', 'right']}>
       <SectionList {...pageScrollProps} ref={list} sections={view.sections} windowSize={7} maxToRenderPerBatch={6} stickySectionHeadersEnabled={false}
         keyExtractor={item => item.id} keyboardShouldPersistTaps="handled"
         contentContainerStyle={[ui.page, s.list]}

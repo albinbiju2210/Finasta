@@ -5,10 +5,10 @@ import { glass, liquid, palette, type as typography } from '@/constants/theme';
 import { SafeAreaView, type SafeAreaViewProps } from 'react-native-safe-area-context';
 import { Lens, LiquidScene } from './liquid';
 
-export function GlassScreen({ children, tab, style, ...props }: SafeAreaViewProps & { tab?: boolean }) {
+export function GlassScreen({ children, tab, cacheGlass, style, ...props }: SafeAreaViewProps & { tab?: boolean; cacheGlass?: boolean }) {
   return (
     <SafeAreaView {...props} style={[glass.screen, style]}>
-      <LiquidScene>
+      <LiquidScene cacheGlass={cacheGlass}>
         {tab && Platform.OS === 'web' ? (
           <View style={{ flex: 1, minHeight: 0, marginBottom: liquid.dockHeight + liquid.dockInset + 6 }}>
             {children}

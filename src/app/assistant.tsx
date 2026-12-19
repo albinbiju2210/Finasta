@@ -200,7 +200,7 @@ export default function AssistantScreen(){
     finally { execute(false);lock.current=false; setBusy(false); }
   }
 
-  return <GlassScreen>
+  return <GlassScreen cacheGlass>
     <ScrollView {...pageScrollProps} removeClippedSubviews={Platform.OS === 'android'} ref={scroll} contentContainerStyle={ui.page} keyboardShouldPersistTaps="handled">
       <PageHeader leading={<Text accessibilityRole="header" style={ui.title}>FINASTA AI</Text>}>
         <GlassChoice label="‹ Back" selected={false} onPress={()=>router.canGoBack()?router.back():router.replace('/')}/>

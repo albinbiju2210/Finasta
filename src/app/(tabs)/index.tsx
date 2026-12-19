@@ -242,7 +242,7 @@ function Dashboard({ onRetry }: { onRetry: () => void }) {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <LiquidScene>
+      <LiquidScene cacheGlass>
       <ScrollView style={styles.scroll} contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
         <PageHeader leading={
           <View style={{ gap: 4 }}>

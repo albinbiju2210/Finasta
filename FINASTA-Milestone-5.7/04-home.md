@@ -1,0 +1,9 @@
+# Home investigation
+
+src/app/(tabs)/index.tsx uses one ScrollView. Focus loads the dashboard. No scroll listener issues SQL, updates state, starts an animation or recomputes aggregates. The six-point chart measures its plot on layout. Static inspection found no per-frame subscription path. No new analytics cache or financial state was added.
+
+In the initial Home scroll, 102 misses coincided with 102 slow draw-command issues and zero slow UI-thread frames. A separate framestats sample showed median DrawStart → SyncQueued 0.14 ms, IssueDrawCommandsStart → SwapBuffers 8.51 ms and SwapBuffers → GpuCompleted 8.49 ms. The first experiment bounded decorative textures and included shadow padding while retaining per-lens Expo backdrop sampling. Home remained at 20.22% with median draw submission 10.62 ms. Caching the same backdrop path was insufficient.
+
+The selected implementation opts three static dot scenes into native Android 31+ local samples. src/components/liquid.tsx draws the dot pattern inside each lens and uses React Native's native blur filter. The sample follows the lens instead of sampling the grid at its exact screen offset. A calibrated film preserves its pale tint. Live financial text sits outside the cache. A 20 dp allowance on each edge protects shadows. Hardware caching is enabled only up to 640 × 480 dp including margins. Gradients, inset edges, radii, chart, clipping, press handlers and layout remain. Other scenes retain their previous path.
+
+Final Home timing was 0.60 ms for draw recording, 2.33 ms for submission and 1.19 ms from swap to GPU completion. The latter stages improved while recording increased. This comparison implicates native compositing and repeated backdrop work. It does not count individual overdraw passes or isolate every shader. No clock or display settings were changed.
